@@ -103,15 +103,11 @@ function mapJiraIssue(response: JiraIssueResponse): JiraIssue {
 }
 
 function mapConfluencePage(response: ConfluencePageResponse): ConfluencePage {
-  const bodyText = '';
   const adrKeywords = ['adr', 'architecture decision', 'architecture decision record'];
   const isAdr = adrKeywords.some((kw) => response.title.toLowerCase().includes(kw));
   const linkedIssueKeys: string[] = [];
   const issueKeyRegex = /[A-Z][A-Z0-9]+-\d+/g;
   let match: RegExpExecArray | null;
-  while ((match = issueKeyRegex.exec(bodyText)) !== null) {
-    linkedIssueKeys.push(match[0]);
-  }
   while ((match = issueKeyRegex.exec(response.title)) !== null) {
     if (!linkedIssueKeys.includes(match[0])) {
       linkedIssueKeys.push(match[0]);
@@ -283,10 +279,10 @@ async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphCon
   const targetJson: JiraIssueResponse = await targetResponse.json();
   const targetIssue = mapJiraIssue(targetJson);
 
-  // Fetch linked/blocking issues via Jira search
+  // Fetch linked/blocking issues via Jira search (current /rest/api/3/search/jql endpoint)
   const jql = `issue in linkedIssues(${issueKey}) OR "Epic Link" = ${issueKey}`;
   const searchResponse = await API.asApp().requestJira(
-    route`/rest/api/3/search?jql=${encodeURIComponent(jql)}&maxResults=50`
+    route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&maxResults=50`
   );
   const searchJson: JiraSearchResponse = await searchResponse.json();
 

@@ -203,11 +203,46 @@ export interface McpToolCallParams {
 }
 
 /* ======================================================================== */
-/* UI resolver contracts                                                    */
+/* Input validation contracts                                               */
 /* ======================================================================== */
 
-export interface GetGateAnalysisInput {
-  issueKey: string;
+/**
+ * Valid Jira issue key format: PROJECT-123 (uppercase project key, hyphen, digits)
+ * Project key: 2-10 uppercase alphanumeric starting with a letter.
+ * Issue number: 1-8 digits.
+ */
+export const JIRA_ISSUE_KEY_REGEX = /^[A-Z][A-Z0-9]{1,9}-\d{1,8}$/;
+
+/**
+ * Atlassian account ID format: 5-128 chars, alphanumeric, colon, underscore, hyphen.
+ */
+export const ACCOUNT_ID_REGEX = /^[a-zA-Z0-9:_-]{5,128}$/;
+
+export const MAX_SUMMARY_LENGTH = 255;
+
+/**
+ * Validated issue key type — only constructible via validateIssueKey().
+ */
+export type ValidatedIssueKey = string & { __brand: 'ValidatedIssueKey' };
+
+/**
+ * Validated owner account ID type.
+ */
+export type ValidatedAccountId = string & { __brand: 'ValidatedAccountId' };
+
+/**
+ * Sanitized untrusted text — Jira/Confluence text fields stripped of control
+ * characters and truncated to prevent prompt injection / XSS.
+ */
+export type SanitizedText = string & { __brand: 'SanitizedText' };
+
+/**
+ * Validation result type.
+ */
+export interface ValidationResult<T> {
+  valid: boolean;
+  value?: T;
+  error?: string;
 }
 
 export interface GetGateAnalysisOutput {

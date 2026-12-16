@@ -35,6 +35,13 @@ function errorResponse(
   };
 }
 
+function mcpContentResult(text: string): unknown {
+  return {
+    content: [{ type: 'text', text }],
+    isError: false,
+  };
+}
+
 /* ======================================================================== */
 /* MCP tool definitions                                                     */
 /* ======================================================================== */
@@ -102,45 +109,57 @@ async function handleCheckPrContext(args: Record<string, unknown>): Promise<unkn
   const issueKey = String(args.issueKey);
   const context = await getTeamworkGraphContext(issueKey);
   const analysis = scoreRisk(context);
-  return {
-    issueKey: analysis.issueKey,
-    score: analysis.score,
-    tier: analysis.tier,
-    safeToShip: analysis.tier === 'SAFE_TO_SHIP',
-    signals: analysis.breakdown.signals,
-    mitigations: analysis.mitigations,
-    generatedAt: analysis.generatedAt,
-  };
+  return mcpContentResult(
+    JSON.stringify(
+      {
+        issueKey: analysis.issueKey,
+        score: analysis.score,
+        tier: analysis.tier,
+        safeToShip: analysis.tier === 'SAFE_TO_SHIP',
+        signals: analysis.breakdown.signals,
+        mitigations: analysis.mitigations,
+        generatedAt: analysis.generatedAt,
+      },
+      null,
+      2
+    )
+  );
 }
 
 async function handleGetBlockingGraph(args: Record<string, unknown>): Promise<unknown> {
   const issueKey = String(args.issueKey);
   const context = await getTeamworkGraphContext(issueKey);
-  return {
-    issueKey,
-    blockers: context.blockers
-      .filter((b) => b.issue.statusCategory !== 'Done')
-      .map((b) => ({
-        key: b.issue.key,
-        summary: b.issue.summary,
-        status: b.issue.status,
-        statusCategory: b.issue.statusCategory,
-        direction: b.direction,
-        relationship: b.relationship,
-        url: b.issue.url,
-      })),
-    staleAdrs: context.contextDrift
-      .filter((d) => d.isStale)
-      .map((d) => ({
-        pageId: d.page.pageId,
-        title: d.page.title,
-        spaceKey: d.page.spaceKey,
-        url: d.page.url,
-        driftDays: d.driftDays,
-        ticketCreated: d.ticketCreated,
-        pageLastModified: d.pageLastModified,
-      })),
-  };
+  return mcpContentResult(
+    JSON.stringify(
+      {
+        issueKey,
+        blockers: context.blockers
+          .filter((b) => b.issue.statusCategory !== 'Done')
+          .map((b) => ({
+            key: b.issue.key,
+            summary: b.issue.summary,
+            status: b.issue.status,
+            statusCategory: b.issue.statusCategory,
+            direction: b.direction,
+            relationship: b.relationship,
+            url: b.issue.url,
+          })),
+        staleAdrs: context.contextDrift
+          .filter((d) => d.isStale)
+          .map((d) => ({
+            pageId: d.page.pageId,
+            title: d.page.title,
+            spaceKey: d.page.spaceKey,
+            url: d.page.url,
+            driftDays: d.driftDays,
+            ticketCreated: d.ticketCreated,
+            pageLastModified: d.pageLastModified,
+          })),
+      },
+      null,
+      2
+    )
+  );
 }
 
 async function handleTriggerMitigation(args: Record<string, unknown>): Promise<unknown> {
@@ -204,12 +223,18 @@ async function handleTriggerMitigation(args: Record<string, unknown>): Promise<u
     key: string;
   };
 
-  return {
-    subtaskKey: createJson.key,
-    success: true,
-    score: analysis.score,
-    tier: analysis.tier,
-  };
+  return mcpContentResult(
+    JSON.stringify(
+      {
+        subtaskKey: createJson.key,
+        success: true,
+        score: analysis.score,
+        tier: analysis.tier,
+      },
+      null,
+      2
+    )
+  );
 }
 
 /* ======================================================================== */
@@ -309,6 +334,14 @@ export async function mcpHandler(
           },
         };
         break;
+
+      case 'notifications/initialized':
+        // MCP client notification — acknowledge with 202, no JSON-RPC response required
+        return {
+          statusCode: 202,
+          body: '',
+          headers: { 'Content-Type': ['application/json'] },
+        };
 
       case 'tools/list':
         result = { tools: MCP_TOOLS };

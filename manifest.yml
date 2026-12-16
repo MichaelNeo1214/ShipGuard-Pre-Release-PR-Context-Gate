@@ -26,6 +26,15 @@ modules:
       handler: index.createMitigationSubtask
     - key: mcpHandler
       handler: index.mcpHandler
+    - key: uiResolver
+      handler: index.uiResolver
   webtrigger:
     - key: mcpEndpoint
       function: mcpHandler
+  jira:issuePanel:
+    - key: shipguard-issue-panel
+      resource: main
+      resolver:
+        function: uiResolver
+      render: native
+      title: ShipGuard Release Gate

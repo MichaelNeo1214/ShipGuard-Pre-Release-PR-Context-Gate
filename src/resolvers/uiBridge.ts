@@ -1,27 +1,48 @@
 import Resolver, { Request } from '@forge/resolver';
 import { getTeamworkGraphContext } from '../services/teamworkGraph';
 import { scoreRisk } from '../services/riskScorer';
-import { createMitigationSubtask as rovoCreateMitigationSubtask } from '../rovo/actions';
+import {
+  createMitigationSubtask as rovoCreateMitigationSubtask,
+  postGateReportToJira as rovoPostGateReportToJira,
+} from '../rovo/actions';
 import {
   GetGateAnalysisInput,
   GetGateAnalysisOutput,
   ExecuteMitigationInput,
   ExecuteMitigationOutput,
   GetMcpConfigSnippetOutput,
+  PostGateReportToJiraInput,
+  PostGateReportToJiraOutput,
 } from '../types/shipguard';
 
 const resolver = new Resolver();
 
 /**
+ * Resolve the issue key from the resolver request.
+ * Falls back to request.context.extension.issue.key when payload.issueKey is omitted.
+ */
+function resolveIssueKey(request: Request<{ issueKey?: string }>): string | undefined {
+  const payload = request.payload as { issueKey?: string };
+  if (payload?.issueKey) {
+    return payload.issueKey;
+  }
+  return request.context?.extension?.issue?.key;
+}
+
+/**
  * getGateAnalysis — bind to Forge UI Kit panel for Member 2.
  * Returns the full GateAnalysisResult for display in the UI.
+ * Falls back to context issue key when payload.issueKey is omitted.
  */
 resolver.define<GetGateAnalysisInput, GetGateAnalysisOutput>(
   'getGateAnalysis',
   async (request: Request<GetGateAnalysisInput>) => {
-    const input = request.payload;
-    const context = await getTeamworkGraphContext(input.issueKey);
-    const analysis = scoreRisk(context);
+    const issueKey = resolveIssueKey(request as unknown as Request<{ issueKey?: string }>);
+    if (!issueKey) {
+      throw new Error('No issueKey provided in payload or resolver context');
+    }
+    const graphContext = await getTeamworkGraphContext(issueKey);
+    const analysis = scoreRisk(graphContext);
     return { analysis };
   }
 );
@@ -42,6 +63,22 @@ resolver.define<ExecuteMitigationInput, ExecuteMitigationOutput>(
       ownerAccountId: input.ownerAccountId,
     });
     return { subtaskKey: result.subtaskKey, success: result.success };
+  }
+);
+
+/**
+ * postReportToJira — bind to Forge UI Kit action button for Member 2.
+ * Posts the ADF risk audit comment on the target Jira issue directly.
+ * Falls back to context issue key when payload.issueKey is omitted.
+ */
+resolver.define<PostGateReportToJiraInput, PostGateReportToJiraOutput>(
+  'postReportToJira',
+  async (request: Request<PostGateReportToJiraInput>) => {
+    const issueKey = resolveIssueKey(request as unknown as Request<{ issueKey?: string }>);
+    if (!issueKey) {
+      throw new Error('No issueKey provided in payload or resolver context');
+    }
+    return rovoPostGateReportToJira({ issueKey });
   }
 );
 
@@ -82,4 +119,6 @@ export type {
   ExecuteMitigationInput,
   ExecuteMitigationOutput,
   GetMcpConfigSnippetOutput,
+  PostGateReportToJiraInput,
+  PostGateReportToJiraOutput,
 };

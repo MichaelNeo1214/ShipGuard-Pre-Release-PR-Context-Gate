@@ -39,3 +39,14 @@ export const RECENT_INCIDENT_AGE_DAYS = 90;
 
 export const MCP_ENDPOINT_PATH = '/mcp';
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
+
+/**
+ * Minimum length for the MCP bearer token. Tokens shorter than this are
+ * rejected to prevent weak/empty token fail-open conditions.
+ */
+export const MCP_MIN_BEARER_TOKEN_LENGTH = 16;
+
+/**
+ * Maximum JSON-RPC request body size in bytes to prevent DoS via oversized payloads.
+ */
+export const MCP_MAX_REQUEST_BODY_BYTES = 100 * 1024; // 100 KB

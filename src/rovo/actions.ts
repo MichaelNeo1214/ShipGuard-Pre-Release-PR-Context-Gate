@@ -39,6 +39,46 @@ function buildAdfDocument(parts: string[]): AdfDocument {
 }
 
 /* ======================================================================== */
+/* Jira project issue type lookup                                           */
+/* ======================================================================== */
+
+interface JiraProjectIssueType {
+  id: string;
+  name: string;
+  subtask: boolean;
+}
+
+interface JiraProjectResponse {
+  id: string;
+  key: string;
+  name: string;
+  issueTypes: JiraProjectIssueType[];
+}
+
+/**
+ * Resolves the subtask issue type ID for a given project key.
+ * Handles both "Sub-task" and "Subtask" naming conventions across Jira templates.
+ */
+async function resolveSubtaskIssueTypeId(projectKey: string): Promise<string> {
+  const response = await API.asApp().requestJira(
+    route`/rest/api/3/project/${projectKey}`
+  );
+  const project: JiraProjectResponse = await response.json();
+
+  const subtaskType = project.issueTypes.find(
+    (it) => it.subtask && (it.name === 'Sub-task' || it.name === 'Subtask')
+  );
+
+  if (!subtaskType) {
+    throw new Error(
+      `No subtask issue type found for project ${projectKey}`
+    );
+  }
+
+  return subtaskType.id;
+}
+
+/* ======================================================================== */
 /* analyzeReleaseReadiness                                                  */
 /* ======================================================================== */
 
@@ -121,10 +161,12 @@ export async function createMitigationSubtask(input: {
     project: { key: string; id: string };
   };
 
+  const subtaskTypeId = await resolveSubtaskIssueTypeId(parentJson.project.key);
+
   const fields: Record<string, unknown> = {
     project: { key: parentJson.project.key },
     summary: input.summary,
-    issuetype: { name: 'Sub-task' },
+    issuetype: { id: subtaskTypeId },
     parent: { id: parentJson.id },
     description: {
       type: 'doc',
