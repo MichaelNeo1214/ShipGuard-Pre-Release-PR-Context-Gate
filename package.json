@@ -1,0 +1,21 @@
+{
+  "name": "shipguard",
+  "version": "1.0.0",
+  "description": "ShipGuard — Pre-Release & PR Context Gate (Forge + Rovo + MCP)",
+  "main": "dist/index.js",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "lint": "forge lint",
+    "deploy": "forge deploy",
+    "install:forge": "forge install"
+  },
+  "dependencies": {
+    "@forge/api": "^4.1.0",
+    "@forge/resolver": "^1.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "typescript": "^5.4.0"
+  }
+}

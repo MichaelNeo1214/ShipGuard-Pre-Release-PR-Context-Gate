@@ -1,0 +1,10 @@
+{
+  "servers": {
+    "shipguard": {
+      "url": "https://6f96ab0a-d257-4064-af0e-a424630129c9.hello.atlassian-dev.net/x1/I-sF8AbE5JDwcSfqK1mKlIi-u9E",
+      "headers": {
+        "Authorization": "Bearer kN4jWB5DeZTyoxnLKC32JARqpVQbtHh6"
+      }
+    }
+  }
+}

@@ -1,0 +1,41 @@
+/**
+ * ShipGuard configuration constants.
+ *
+ * All tenant-specific values are bound to environment variables and set via
+ * `forge variables set <KEY> <VALUE>`. Do not hardcode tenant values here.
+ */
+
+export const SHIPGUARD_USE_MOCK_GRAPH =
+  process.env.SHIPGUARD_USE_MOCK_GRAPH === 'true';
+
+export const SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT =
+  process.env.SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT ??
+  'https://api.atlassian.com/teamwork/graph';
+
+export const SHIPGUARD_MCP_BEARER_TOKEN =
+  process.env.SHIPGUARD_MCP_BEARER_TOKEN ?? '';
+
+export const SHIPGUARD_JIRA_BASE_URL =
+  process.env.SHIPGUARD_JIRA_BASE_URL ?? '';
+
+export const SHIPGUARD_CONFLUENCE_BASE_URL =
+  process.env.SHIPGUARD_CONFLUENCE_BASE_URL ?? '';
+
+export const RISK_WEIGHTS: Readonly<Record<string, number>> = {
+  ACTIVE_BLOCKER: -35,
+  STALE_ADR: -20,
+  RECENT_COMPONENT_INCIDENT: -25,
+  MISSING_OWNER_SIGN_OFF: -20,
+} as const;
+
+export const SCORE_SAFE_TO_SHIP_MIN = 80;
+export const SCORE_REVIEW_REQUIRED_MIN = 50;
+
+export const MAX_CONFIDENCE_SCORE = 100;
+export const MIN_CONFIDENCE_SCORE = 0;
+
+export const STALE_ADR_AGE_DAYS = 30;
+export const RECENT_INCIDENT_AGE_DAYS = 90;
+
+export const MCP_ENDPOINT_PATH = '/mcp';
+export const MCP_PROTOCOL_VERSION = '2024-11-05';
