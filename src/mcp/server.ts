@@ -11,8 +11,12 @@ import {
 import {
   SHIPGUARD_MCP_BEARER_TOKEN,
   MCP_PROTOCOL_VERSION,
+  MCP_MIN_BEARER_TOKEN_LENGTH,
+  MCP_MAX_REQUEST_BODY_BYTES,
 } from '../config/constants';
 import { WebTriggerRequest, WebTriggerResponse } from '@forge/api';
+import { sanitizeObject } from '../utils/inputValidation';
+import crypto from 'crypto';
 
 /* ======================================================================== */
 /* JSON-RPC helpers                                                         */
@@ -100,6 +104,134 @@ const MCP_TOOLS: McpTool[] = [
     },
   },
 ];
+
+/* ======================================================================== */
+/* Bearer token verification (fail-closed + timing-safe)                   */
+/* ======================================================================== */
+
+/**
+ * Validates MCP bearer token configuration at load time.
+ * Returns the configured token bytes, or null if no token is configured.
+ */
+function getConfiguredToken(): Buffer | null {
+  if (!SHIPGUARD_MCP_BEARER_TOKEN || SHIPGUARD_MCP_BEARER_TOKEN.length === 0) {
+    return null;
+  }
+  if (SHIPGUARD_MCP_BEARER_TOKEN.length < MCP_MIN_BEARER_TOKEN_LENGTH) {
+    return null;
+  }
+  return Buffer.from(SHIPGUARD_MCP_BEARER_TOKEN, 'utf8');
+}
+
+const CONFIGURED_TOKEN: Buffer | null = getConfiguredToken();
+
+/**
+ * Performs timing-safe comparison of the provided bearer token against the
+ * configured token. Returns true only if tokens match exactly and a token
+ * is configured. Fail-closed: missing/short configured token => always false.
+ */
+function verifyBearerToken(
+  headers: WebTriggerRequest['headers']
+): boolean {
+  const configured = CONFIGURED_TOKEN;
+  if (!configured) {
+    // No valid token configured — fail closed, reject all requests
+    return false;
+  }
+
+  const auth = headers.authorization;
+  const headerToken = Array.isArray(auth) ? auth[0] : auth;
+  if (!headerToken || typeof headerToken !== 'string') {
+    return false;
+  }
+
+  const bearerPrefix = 'Bearer ';
+  if (!headerToken.startsWith(bearerPrefix)) {
+    return false;
+  }
+
+  const provided = Buffer.from(headerToken.slice(bearerPrefix.length), 'utf8');
+
+  // Length-constant comparison to prevent timing side-channels
+  if (provided.length !== configured.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(provided, configured);
+}
+
+/* ======================================================================== */
+/* Payload size limit                                                       */
+/* ======================================================================== */
+
+function checkPayloadSize(body: unknown): WebTriggerResponse | null {
+  const size = Buffer.byteLength(JSON.stringify(body), 'utf8');
+  if (size > MCP_MAX_REQUEST_BODY_BYTES) {
+    return {
+      statusCode: 413,
+      body: JSON.stringify(
+        errorResponse(null, -32600, 'Request entity too large')
+      ),
+      headers: { 'Content-Type': ['application/json'] },
+    };
+  }
+  return null;
+}
+
+/* ======================================================================== */
+/* Parse JSON-RPC request from string body                                  */
+/* ======================================================================== */
+
+function parseJsonRpcRequest(body: string): { request: JsonRpcRequest | null; error: WebTriggerResponse | null } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return {
+      request: null,
+      error: {
+        statusCode: 400,
+        body: JSON.stringify(errorResponse(null, -32700, 'Parse error')),
+        headers: { 'Content-Type': ['application/json'] },
+      },
+    };
+  }
+
+  // Prototype pollution guard: sanitize before use
+  parsed = sanitizeObject(parsed as Record<string, unknown>);
+
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    (parsed as Record<string, unknown>).jsonrpc !== '2.0' ||
+    typeof (parsed as Record<string, unknown>).id === 'undefined' ||
+    typeof (parsed as Record<string, unknown>).method !== 'string'
+  ) {
+    return {
+      request: null,
+      error: {
+        statusCode: 400,
+        body: JSON.stringify(errorResponse(null, -32600, 'Invalid Request')),
+        headers: { 'Content-Type': ['application/json'] },
+      },
+    };
+  }
+
+  return { request: parsed as JsonRpcRequest, error: null };
+}
+
+/* ======================================================================== */
+/* Generic error response (no internal leak)                                */
+/* ======================================================================== */
+
+function genericInternalError(id: string | number | null): WebTriggerResponse {
+  return {
+    statusCode: 500,
+    body: JSON.stringify(errorResponse(id, -32603, 'Internal error')),
+    headers: { 'Content-Type': ['application/json'] },
+  };
+}
 
 /* ======================================================================== */
 /* Tool handlers                                                            */
@@ -238,73 +370,25 @@ async function handleTriggerMitigation(args: Record<string, unknown>): Promise<u
 }
 
 /* ======================================================================== */
-/* Bearer token verification                                                */
-/* ======================================================================== */
-
-function verifyBearerToken(
-  headers: WebTriggerRequest['headers']
-): boolean {
-  if (!SHIPGUARD_MCP_BEARER_TOKEN) {
-    return true;
-  }
-  const auth = headers.authorization;
-  const token = Array.isArray(auth) ? auth[0] : auth;
-  return token === `Bearer ${SHIPGUARD_MCP_BEARER_TOKEN}`;
-}
-
-/* ======================================================================== */
-/* Parse JSON-RPC request from string body                                  */
-/* ======================================================================== */
-
-function parseJsonRpcRequest(body: string): { request: JsonRpcRequest | null; error: WebTriggerResponse | null } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return {
-      request: null,
-      error: {
-        statusCode: 400,
-        body: JSON.stringify(errorResponse(null, -32700, 'Parse error')),
-        headers: { 'Content-Type': ['application/json'] },
-      },
-    };
-  }
-
-  if (
-    !parsed ||
-    typeof parsed !== 'object' ||
-    Array.isArray(parsed) ||
-    (parsed as Record<string, unknown>).jsonrpc !== '2.0' ||
-    typeof (parsed as Record<string, unknown>).id === 'undefined' ||
-    typeof (parsed as Record<string, unknown>).method !== 'string'
-  ) {
-    return {
-      request: null,
-      error: {
-        statusCode: 400,
-        body: JSON.stringify(errorResponse(null, -32600, 'Invalid Request')),
-        headers: { 'Content-Type': ['application/json'] },
-      },
-    };
-  }
-
-  return { request: parsed as JsonRpcRequest, error: null };
-}
-
-/* ======================================================================== */
 /* Main webtrigger handler                                                  */
 /* ======================================================================== */
 
 export async function mcpHandler(
   req: WebTriggerRequest
 ): Promise<WebTriggerResponse> {
+  // Fail-closed authentication
   if (!verifyBearerToken(req.headers)) {
     return {
       statusCode: 401,
       body: JSON.stringify({ error: 'Unauthorized' }),
       headers: { 'Content-Type': ['application/json'] },
     };
+  }
+
+  // Payload size limit (DoS protection)
+  const sizeCheck = checkPayloadSize(req.body);
+  if (sizeCheck) {
+    return sizeCheck;
   }
 
   const { request, error } = parseJsonRpcRequest(req.body);
@@ -385,11 +469,7 @@ export async function mcpHandler(
       headers: { 'Content-Type': ['application/json'] },
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Internal error';
-    return {
-      statusCode: 500,
-      body: JSON.stringify(errorResponse(id, -32603, message)),
-      headers: { 'Content-Type': ['application/json'] },
-    };
+    // Generic error message — never leak stack traces, internal URLs, or env vars
+    return genericInternalError(id);
   }
 }

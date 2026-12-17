@@ -245,6 +245,14 @@ export interface ValidationResult<T> {
   error?: string;
 }
 
+/* ======================================================================== */
+/* UI resolver contracts                                                    */
+/* ======================================================================== */
+
+export interface GetGateAnalysisInput {
+  issueKey: string;
+}
+
 export interface GetGateAnalysisOutput {
   analysis: GateAnalysisResult;
 }

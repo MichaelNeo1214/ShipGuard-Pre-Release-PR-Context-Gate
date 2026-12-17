@@ -7,6 +7,7 @@ import {
   ComponentOwner,
   BlockingIssue,
   ContextDriftSignal,
+  SanitizedText,
 } from '../types/shipguard';
 import {
   SHIPGUARD_USE_MOCK_GRAPH,
@@ -16,6 +17,10 @@ import {
   STALE_ADR_AGE_DAYS,
   RECENT_INCIDENT_AGE_DAYS,
 } from '../config/constants';
+import {
+  requireValidIssueKey,
+  sanitizeUntrustedText,
+} from '../utils/inputValidation';
 
 /* ======================================================================== */
 /* Forge API response shapes                                                */
@@ -83,19 +88,19 @@ function mapStatusCategory(categoryKey: string): 'To Do' | 'In Progress' | 'Done
 }
 
 /* ======================================================================== */
-/* Entity mappers                                                           */
+/* Entity mappers (with input sanitization)                                 */
 /* ======================================================================== */
 
 function mapJiraIssue(response: JiraIssueResponse): JiraIssue {
   return {
     key: response.key,
     id: response.id,
-    summary: response.fields.summary,
+    summary: sanitizeUntrustedText(response.fields.summary) as unknown as string,
     status: response.fields.status.name,
     statusCategory: mapStatusCategory(response.fields.status.statusCategory.key),
     assigneeAccountId: response.fields.assignee?.accountId,
     reporterAccountId: response.fields.reporter?.accountId,
-    components: response.fields.components.map((c) => c.name),
+    components: response.fields.components.map((c) => sanitizeUntrustedText(c.name) as unknown as string),
     created: response.fields.created,
     updated: response.fields.updated,
     url: `${SHIPGUARD_JIRA_BASE_URL}/browse/${response.key}`,
@@ -116,7 +121,7 @@ function mapConfluencePage(response: ConfluencePageResponse): ConfluencePage {
 
   return {
     pageId: response.id,
-    title: response.title,
+    title: sanitizeUntrustedText(response.title) as unknown as string,
     spaceKey: response.space.key,
     contentType: response.type,
     url: `${response._links.base}${response._links.webui}`,
@@ -132,10 +137,11 @@ function mapConfluencePage(response: ConfluencePageResponse): ConfluencePage {
 /* ======================================================================== */
 
 function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
+  const validatedKey = requireValidIssueKey(issueKey);
   const targetIssue: JiraIssue = {
-    key: issueKey,
+    key: validatedKey,
     id: '10001',
-    summary: 'Implement payment gateway migration to Stripe',
+    summary: sanitizeUntrustedText('Implement payment gateway migration to Stripe') as unknown as string,
     status: 'In Progress',
     statusCategory: 'In Progress',
     assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d1e',
@@ -143,7 +149,7 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
     components: ['payments', 'checkout'],
     created: '2026-11-01T09:00:00.000Z',
     updated: '2026-11-15T14:30:00.000Z',
-    url: `${SHIPGUARD_JIRA_BASE_URL}/browse/${issueKey}`,
+    url: `${SHIPGUARD_JIRA_BASE_URL}/browse/${validatedKey}`,
   };
 
   const blockers: BlockingIssue[] = [
@@ -151,7 +157,7 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
       issue: {
         key: 'PROJ-1001',
         id: '10002',
-        summary: 'Upgrade Stripe SDK to latest version',
+        summary: sanitizeUntrustedText('Upgrade Stripe SDK to latest version') as unknown as string,
         status: 'To Do',
         statusCategory: 'To Do',
         assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
@@ -168,7 +174,7 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
       issue: {
         key: 'PROJ-1002',
         id: '10003',
-        summary: 'Update PCI compliance checklist',
+        summary: sanitizeUntrustedText('Update PCI compliance checklist') as unknown as string,
         status: 'Done',
         statusCategory: 'Done',
         assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d3f',
@@ -186,25 +192,25 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
   const linkedConfluencePages: ConfluencePage[] = [
     {
       pageId: '123456789',
-      title: 'ADR-001: Payment Gateway Selection Architecture Decision Record',
+      title: sanitizeUntrustedText('ADR-001: Payment Gateway Selection Architecture Decision Record') as unknown as string,
       spaceKey: 'ENG',
       contentType: 'page',
       url: `${SHIPGUARD_CONFLUENCE_BASE_URL}/spaces/ENG/pages/123456789/ADR-001+Payment+Gateway+Selection`,
       created: '2026-09-01T00:00:00.000Z',
       lastModified: '2026-09-15T00:00:00.000Z',
       isAdr: true,
-      linkedIssueKeys: [issueKey, 'PROJ-1001'],
+      linkedIssueKeys: [validatedKey, 'PROJ-1001'],
     },
     {
       pageId: '123456790',
-      title: 'Payment Gateway Migration Runbook',
+      title: sanitizeUntrustedText('Payment Gateway Migration Runbook') as unknown as string,
       spaceKey: 'ENG',
       contentType: 'page',
       url: `${SHIPGUARD_CONFLUENCE_BASE_URL}/spaces/ENG/pages/123456790/Payment+Gateway+Migration+Runbook`,
       created: '2026-10-01T00:00:00.000Z',
       lastModified: '2026-11-10T00:00:00.000Z',
       isAdr: false,
-      linkedIssueKeys: [issueKey],
+      linkedIssueKeys: [validatedKey],
     },
   ];
 
@@ -228,7 +234,7 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
   const recentIncidents: IncidentTicket[] = [
     {
       key: 'INC-4421',
-      summary: 'Payment gateway latency spike affecting checkout',
+      summary: sanitizeUntrustedText('Payment gateway latency spike affecting checkout') as unknown as string,
       severity: 'P1',
       status: 'Resolved',
       component: 'payments',
@@ -238,7 +244,7 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
     },
     {
       key: 'INC-4450',
-      summary: 'Intermittent Stripe webhook failures',
+      summary: sanitizeUntrustedText('Intermittent Stripe webhook failures') as unknown as string,
       severity: 'P2',
       status: 'Resolved',
       component: 'payments',
@@ -251,7 +257,7 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
   const componentOwners: ComponentOwner[] = [
     {
       accountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
-      displayName: 'Sarah Chen',
+      displayName: sanitizeUntrustedText('Sarah Chen') as unknown as string,
       email: 'sarah.chen@example.com',
       components: ['payments', 'checkout'],
     },
@@ -274,20 +280,23 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
 /* ======================================================================== */
 
 async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphContext> {
+  const validatedKey = requireValidIssueKey(issueKey);
+
   // Fetch the target issue
-  const targetResponse = await API.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
+  const targetResponse = await API.asApp().requestJira(route`/rest/api/3/issue/${validatedKey}`);
   const targetJson: JiraIssueResponse = await targetResponse.json();
   const targetIssue = mapJiraIssue(targetJson);
 
   // Fetch linked/blocking issues via Jira search (current /rest/api/3/search/jql endpoint)
-  const jql = `issue in linkedIssues(${issueKey}) OR "Epic Link" = ${issueKey}`;
+  // issueKey is validated via requireValidIssueKey above, so safe to interpolate
+  const jql = `issue in linkedIssues(${validatedKey}) OR "Epic Link" = ${validatedKey}`;
   const searchResponse = await API.asApp().requestJira(
     route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&maxResults=50`
   );
   const searchJson: JiraSearchResponse = await searchResponse.json();
 
   const blockers: BlockingIssue[] = searchJson.issues
-    .filter((i) => i.key !== issueKey)
+    .filter((i) => i.key !== validatedKey)
     .map((raw) => {
       const issue = mapJiraIssue({
         id: raw.id,
@@ -310,7 +319,8 @@ async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphCon
     });
 
   // Fetch linked Confluence pages via Confluence search
-  const cql = `text ~ "${issueKey}"`;
+  // issueKey is validated; CQL query uses it in a text search with proper escaping
+  const cql = `text ~ "${validatedKey.replace(/"/g, '\\"')}"`;
   const confluenceResponse = await API.asApp().requestConfluence(
     route`/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=20`
   );
@@ -321,7 +331,7 @@ async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphCon
 
   // Compute context drift
   const contextDrift: ContextDriftSignal[] = linkedConfluencePages
-    .filter((page) => page.linkedIssueKeys.includes(issueKey))
+    .filter((page) => page.linkedIssueKeys.includes(validatedKey))
     .map((page) => {
       const ticketCreated = new Date(targetIssue.created).getTime();
       const pageModified = new Date(page.lastModified).getTime();
@@ -353,10 +363,10 @@ async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphCon
 
   const recentIncidents: IncidentTicket[] = incidentJson.map((inc) => ({
     key: inc.key,
-    summary: inc.summary,
+    summary: sanitizeUntrustedText(inc.summary) as unknown as string,
     severity: inc.severity,
     status: inc.status,
-    component: inc.component,
+    component: sanitizeUntrustedText(inc.component) as unknown as string,
     created: inc.created,
     resolved: inc.resolved,
     url: `${SHIPGUARD_JIRA_BASE_URL}/browse/${inc.key}`,
@@ -374,7 +384,12 @@ async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphCon
     components: string[];
   }>;
 
-  const componentOwners: ComponentOwner[] = ownersJson.map((o) => o);
+  const componentOwners: ComponentOwner[] = ownersJson.map((o) => ({
+    accountId: o.accountId,
+    displayName: sanitizeUntrustedText(o.displayName) as unknown as string,
+    email: o.email,
+    components: o.components.map((c) => sanitizeUntrustedText(c) as unknown as string),
+  }));
 
   return {
     targetIssue,
