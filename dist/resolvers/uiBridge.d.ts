@@ -1,5 +1,5 @@
 import Resolver from '@forge/resolver';
-import { GetGateAnalysisInput, GetGateAnalysisOutput, ExecuteMitigationInput, ExecuteMitigationOutput, GetMcpConfigSnippetOutput } from '../types/shipguard';
+import { GetGateAnalysisInput, GetGateAnalysisOutput, ExecuteMitigationInput, ExecuteMitigationOutput, GetMcpConfigSnippetOutput, PostGateReportToJiraInput, PostGateReportToJiraOutput } from '../types/shipguard';
 declare const resolver: Resolver;
 export { resolver };
 export declare const uiResolver: (payload: {
@@ -10,4 +10,4 @@ export declare const uiResolver: (payload: {
     };
     context: import("@forge/resolver/out/shared").Context;
 }, backendRuntimePayload?: Record<string, any>) => Promise<unknown>;
-export type { GetGateAnalysisInput, GetGateAnalysisOutput, ExecuteMitigationInput, ExecuteMitigationOutput, GetMcpConfigSnippetOutput, };
+export type { GetGateAnalysisInput, GetGateAnalysisOutput, ExecuteMitigationInput, ExecuteMitigationOutput, GetMcpConfigSnippetOutput, PostGateReportToJiraInput, PostGateReportToJiraOutput, };
