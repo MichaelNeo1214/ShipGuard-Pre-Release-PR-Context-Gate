@@ -18,15 +18,20 @@ import {
 const resolver = new Resolver();
 
 /**
- * Resolve the issue key from the resolver request.
- * Falls back to request.context.extension.issue.key when payload.issueKey is omitted.
+ * Resolve the issue key from the extension context. Rejects requests missing a
+ * context issue key or with a mismatched payload issueKey, so a tampered
+ * frontend call can't make the app (which runs asApp) touch another issue.
  */
-function resolveIssueKey(request: Request<{ issueKey?: string }>): string | undefined {
-  const payload = request.payload as { issueKey?: string };
-  if (payload?.issueKey) {
-    return payload.issueKey;
+function resolveIssueKey(request: Request<{ issueKey?: string }>): string {
+  const contextKey = request.context?.extension?.issue?.key as string | undefined;
+  if (!contextKey) {
+    throw new Error('Missing issue key in resolver context');
   }
-  return request.context?.extension?.issue?.key;
+  const payloadKey = (request.payload as { issueKey?: string } | undefined)?.issueKey;
+  if (payloadKey && payloadKey.toUpperCase() !== contextKey.toUpperCase()) {
+    throw new Error('issueKey does not match the issue this panel is shown on');
+  }
+  return contextKey;
 }
 
 /**
@@ -38,9 +43,6 @@ resolver.define<GetGateAnalysisInput, GetGateAnalysisOutput>(
   'getGateAnalysis',
   async (request: Request<GetGateAnalysisInput>) => {
     const issueKey = resolveIssueKey(request as unknown as Request<{ issueKey?: string }>);
-    if (!issueKey) {
-      throw new Error('No issueKey provided in payload or resolver context');
-    }
     const graphContext = await getTeamworkGraphContext(issueKey);
     const analysis = scoreRisk(graphContext);
     return { analysis };
@@ -55,12 +57,15 @@ resolver.define<ExecuteMitigationInput, ExecuteMitigationOutput>(
   'executeMitigation',
   async (request: Request<ExecuteMitigationInput>) => {
     const input = request.payload;
+    const parentIssueKey = resolveIssueKey(
+      { ...request, payload: { issueKey: input?.parentIssueKey } } as unknown as Request<{ issueKey?: string }>
+    );
     const result = await rovoCreateMitigationSubtask({
-      parentIssueKey: input.parentIssueKey,
+      parentIssueKey,
       summary:
-        input.analysis.mitigations[0]?.step ??
-        `Mitigate risks for ${input.parentIssueKey}`,
-      ownerAccountId: input.ownerAccountId,
+        input?.analysis?.mitigations?.[0]?.step ??
+        `Mitigate risks for ${parentIssueKey}`,
+      ownerAccountId: input?.ownerAccountId,
     });
     return { subtaskKey: result.subtaskKey, success: result.success };
   }
@@ -75,9 +80,6 @@ resolver.define<PostGateReportToJiraInput, PostGateReportToJiraOutput>(
   'postReportToJira',
   async (request: Request<PostGateReportToJiraInput>) => {
     const issueKey = resolveIssueKey(request as unknown as Request<{ issueKey?: string }>);
-    if (!issueKey) {
-      throw new Error('No issueKey provided in payload or resolver context');
-    }
     return rovoPostGateReportToJira({ issueKey });
   }
 );

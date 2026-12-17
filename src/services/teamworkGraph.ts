@@ -10,12 +10,12 @@ import {
 } from '../types/shipguard';
 import {
   SHIPGUARD_USE_MOCK_GRAPH,
-  SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT,
   SHIPGUARD_JIRA_BASE_URL,
   SHIPGUARD_CONFLUENCE_BASE_URL,
   STALE_ADR_AGE_DAYS,
   RECENT_INCIDENT_AGE_DAYS,
 } from '../config/constants';
+import { assertIssueKey } from '../security/validation';
 
 /* ======================================================================== */
 /* Forge API response shapes                                                */
@@ -29,7 +29,7 @@ interface JiraIssueResponse {
     status: { name: string; statusCategory: { key: string } };
     assignee: { accountId: string; displayName: string } | null;
     reporter: { accountId: string; displayName: string } | null;
-    components: Array<{ name: string }>;
+    components: Array<{ id?: string; name: string }>;
     created: string;
     updated: string;
   };
@@ -43,7 +43,7 @@ interface JiraSearchResponse {
       summary: string;
       status: { name: string; statusCategory: { key: string } };
       assignee: { accountId: string; displayName: string } | null;
-      components: Array<{ name: string }>;
+      components: Array<{ id?: string; name: string }>;
       created: string;
       updated: string;
     };
@@ -64,6 +64,68 @@ interface ConfluencePageResponse {
 
 interface ConfluenceSearchResponse {
   results: ConfluencePageResponse[];
+}
+
+interface JiraIncidentSearchResponse {
+  issues: Array<{
+    key: string;
+    fields: {
+      summary: string;
+      status: { name: string };
+      priority: { name: string } | null;
+      labels: string[];
+      components: Array<{ name: string }>;
+      created: string;
+      resolutiondate: string | null;
+    };
+  }>;
+}
+
+interface JiraComponentResponse {
+  id: string;
+  name: string;
+  lead?: {
+    accountId: string;
+    displayName: string;
+    emailAddress?: string;
+  } | null;
+}
+
+function quoteJqlString(value: string): string {
+  const escaped = value
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
+function mapIncidentSeverity(
+  labels: string[],
+  priorityName?: string
+): IncidentTicket['severity'] {
+  for (const label of labels) {
+    const match = /^(?:(?:severity-|sev-?)p?|p)([1-4])$/i.exec(label.trim());
+    if (match) {
+      return `P${match[1]}` as IncidentTicket['severity'];
+    }
+  }
+  switch (priorityName?.trim().toLowerCase()) {
+    case 'highest':
+    case 'critical':
+    case 'blocker':
+    case 'p1':
+      return 'P1';
+    case 'high':
+    case 'major':
+    case 'p2':
+      return 'P2';
+    case 'medium':
+    case 'normal':
+    case 'p3':
+      return 'P3';
+    default:
+      return 'P4';
+  }
 }
 
 /* ======================================================================== */
@@ -276,14 +338,22 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
 async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphContext> {
   // Fetch the target issue
   const targetResponse = await API.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
+  if (!targetResponse.ok) {
+    throw new Error(`Failed to fetch Jira issue ${issueKey} (HTTP ${targetResponse.status})`);
+  }
   const targetJson: JiraIssueResponse = await targetResponse.json();
   const targetIssue = mapJiraIssue(targetJson);
 
+  // issueKey was validated against ISSUE_KEY_REGEX in getTeamworkGraphContext,
+  // so it cannot break out of the JQL/CQL below. Quote it anyway as defence in depth.
   // Fetch linked/blocking issues via Jira search (current /rest/api/3/search/jql endpoint)
-  const jql = `issue in linkedIssues(${issueKey}) OR "Epic Link" = ${issueKey}`;
+  const jql = `issue in linkedIssues("${issueKey}") OR parent = "${issueKey}"`;
   const searchResponse = await API.asApp().requestJira(
-    route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&maxResults=50`
+    route`/rest/api/3/search/jql?jql=${jql}&maxResults=50&fields=summary,status,assignee,components,created,updated`
   );
+  if (!searchResponse.ok) {
+    throw new Error(`Failed to search linked Jira issues for ${issueKey} (HTTP ${searchResponse.status})`);
+  }
   const searchJson: JiraSearchResponse = await searchResponse.json();
 
   const blockers: BlockingIssue[] = searchJson.issues
@@ -312,8 +382,11 @@ async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphCon
   // Fetch linked Confluence pages via Confluence search
   const cql = `text ~ "${issueKey}"`;
   const confluenceResponse = await API.asApp().requestConfluence(
-    route`/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=20`
+    route`/rest/api/content/search?cql=${cql}&limit=20&expand=space,history,history.lastUpdated`
   );
+  if (!confluenceResponse.ok) {
+    throw new Error(`Failed to search Confluence pages for ${issueKey} (HTTP ${confluenceResponse.status})`);
+  }
   const confluenceJson: ConfluenceSearchResponse = await confluenceResponse.json();
   const linkedConfluencePages: ConfluencePage[] = confluenceJson.results.map(
     mapConfluencePage
@@ -335,46 +408,79 @@ async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphCon
       };
     });
 
-  // Fetch recent incidents via Teamwork Graph
-  const componentList = targetIssue.components.join(',');
-  const incidentResponse = await API.fetch(
-    `${SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT}/incidents?component=${encodeURIComponent(componentList)}&severity=P1,P2&last=${RECENT_INCIDENT_AGE_DAYS}d`,
-    { method: 'GET' }
+  // Fetch recent incidents via Jira JQL search for matching components
+  let recentIncidents: IncidentTicket[] = [];
+  if (targetIssue.components.length > 0) {
+    const targetComponentSet = new Set(targetIssue.components);
+    const quotedComponents = targetIssue.components.map(quoteJqlString).join(', ');
+    const incidentJql =
+      `issuetype = "Incident" AND component in (${quotedComponents}) ` +
+      `AND created >= -${RECENT_INCIDENT_AGE_DAYS}d AND key != "${issueKey}" ` +
+      `ORDER BY created DESC`;
+    const incidentResponse = await API.asApp().requestJira(
+      route`/rest/api/3/search/jql?jql=${incidentJql}&maxResults=50&fields=summary,status,priority,labels,components,created,resolutiondate`
+    );
+    if (!incidentResponse.ok) {
+      throw new Error(`Failed to search recent incidents for ${issueKey} (HTTP ${incidentResponse.status})`);
+    }
+    const incidentJson = (await incidentResponse.json()) as JiraIncidentSearchResponse;
+    recentIncidents = incidentJson.issues.map((inc) => ({
+      key: inc.key,
+      summary: inc.fields.summary,
+      severity: mapIncidentSeverity(inc.fields.labels ?? [], inc.fields.priority?.name),
+      status: inc.fields.status.name,
+      component:
+        (inc.fields.components ?? []).find((c) => targetComponentSet.has(c.name))?.name ??
+        targetIssue.components[0],
+      created: inc.fields.created,
+      resolved: inc.fields.resolutiondate ?? undefined,
+      url: `${SHIPGUARD_JIRA_BASE_URL}/browse/${inc.key}`,
+    }));
+  }
+
+  // Fetch component leads via Jira component API
+  const uniqueComponents = new Map<string, string>();
+  for (const component of targetJson.fields.components) {
+    if (component.id && !uniqueComponents.has(component.id)) {
+      uniqueComponents.set(component.id, component.name);
+    }
+  }
+  const ownerMap = new Map<string, ComponentOwner>();
+  const componentEntries = await Promise.all(
+    Array.from(uniqueComponents.entries()).map(async ([componentId, fallbackName]) => {
+      const componentResponse = await API.asApp().requestJira(
+        route`/rest/api/3/component/${componentId}`
+      );
+      if (!componentResponse.ok) {
+        throw new Error(
+          `Failed to fetch Jira component ${componentId} for ${issueKey} (HTTP ${componentResponse.status})`
+        );
+      }
+      const componentJson = (await componentResponse.json()) as JiraComponentResponse;
+      return { componentJson, fallbackName };
+    })
   );
-  const incidentJson = (await incidentResponse.json()) as Array<{
-    key: string;
-    summary: string;
-    severity: 'P1' | 'P2' | 'P3' | 'P4';
-    status: string;
-    component: string;
-    created: string;
-    resolved?: string;
-  }>;
-
-  const recentIncidents: IncidentTicket[] = incidentJson.map((inc) => ({
-    key: inc.key,
-    summary: inc.summary,
-    severity: inc.severity,
-    status: inc.status,
-    component: inc.component,
-    created: inc.created,
-    resolved: inc.resolved,
-    url: `${SHIPGUARD_JIRA_BASE_URL}/browse/${inc.key}`,
-  }));
-
-  // Fetch component owners via Teamwork Graph
-  const ownersResponse = await API.fetch(
-    `${SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT}/owners?component=${encodeURIComponent(componentList)}`,
-    { method: 'GET' }
-  );
-  const ownersJson = (await ownersResponse.json()) as Array<{
-    accountId: string;
-    displayName: string;
-    email?: string;
-    components: string[];
-  }>;
-
-  const componentOwners: ComponentOwner[] = ownersJson.map((o) => o);
+  for (const { componentJson, fallbackName } of componentEntries) {
+    const lead = componentJson.lead;
+    if (!lead?.accountId) {
+      continue;
+    }
+    const componentName = componentJson.name || fallbackName;
+    const existing = ownerMap.get(lead.accountId);
+    if (existing) {
+      if (!existing.components.includes(componentName)) {
+        existing.components.push(componentName);
+      }
+    } else {
+      ownerMap.set(lead.accountId, {
+        accountId: lead.accountId,
+        displayName: lead.displayName,
+        email: lead.emailAddress,
+        components: [componentName],
+      });
+    }
+  }
+  const componentOwners: ComponentOwner[] = Array.from(ownerMap.values());
 
   return {
     targetIssue,
@@ -393,8 +499,9 @@ async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphCon
 /* ======================================================================== */
 
 export async function getTeamworkGraphContext(
-  issueKey: string
+  rawIssueKey: string
 ): Promise<TeamworkGraphContext> {
+  const issueKey = assertIssueKey(rawIssueKey);
   if (SHIPGUARD_USE_MOCK_GRAPH) {
     return buildMockGraphContext(issueKey);
   }

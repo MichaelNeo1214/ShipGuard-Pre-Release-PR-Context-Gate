@@ -50,7 +50,7 @@ async function createConfluenceSpace() {
     console.log(`Confluence space ARCH already exists (key: ${existing.key})`);
     return existing;
   } catch (err) {
-    if ((err as Error).message.includes('404')) {
+    if (err instanceof Error && err.message.includes('404')) {
       const space = await fetchAtlassian('/wiki/rest/api/space', {
         method: 'POST',
         body: JSON.stringify({
@@ -140,7 +140,7 @@ async function createJiraProject() {
     console.log(`Jira project PROJ already exists (id: ${project.id})`);
     return project;
   } catch (err) {
-    if ((err as Error).message.includes('404')) {
+    if (err instanceof Error && err.message.includes('404')) {
       const project = await fetchAtlassian('/rest/api/3/project', {
         method: 'POST',
         body: JSON.stringify({
