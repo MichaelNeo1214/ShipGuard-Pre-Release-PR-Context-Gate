@@ -164,6 +164,8 @@ The score is deterministic: base 100, minus 35 per active blocker, minus 20 per 
 
 Replace `<...>` placeholders before sharing with judges. Never send real bearer tokens in public Devpost text; provide access through the approved private channel or a rotating demo secret mechanism.
 
+For the full installation/deploy/webtrigger walkthrough plus a shareable judge trial template, use `docs/installation-and-judge-guide.md`.
+
 ### Prerequisites
 
 - Access to the Jira + Confluence demo site: `<DEMO_SITE_URL>`

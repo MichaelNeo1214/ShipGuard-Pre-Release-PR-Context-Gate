@@ -211,7 +211,8 @@ Data flow for an analysis:
 ├── AUDIT_SECURITY_PRIVACY_REPORT.md
 ├── docs/
 │   ├── ux-wireframe-flow.md
-│   └── mock-workspace-entities.md
+│   ├── mock-workspace-entities.md
+│   └── installation-and-judge-guide.md
 ├── scripts/
 │   ├── seed-demo.mjs
 │   └── verify-mock-workspace.mjs
@@ -508,7 +509,7 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 - **Design:** native Jira issue panel with clear tier lozenge, cited evidence, mitigations, actions, and MCP config viewer.
 - **Potential impact:** catches blockers, stale ADRs, repeated component incidents, and missing ownership before release.
 - **Innovation:** the same deterministic gate spans Jira UI, Rovo Chat, and local IDE MCP clients without LLM-credit dependence.
-- **Presentation:** `DEMO_AND_SUBMISSION_KIT.md` contains the 4m30s storyboard, Devpost copy, judge instructions, and final checklist.
+- **Presentation:** `DEMO_AND_SUBMISSION_KIT.md` contains the 4m30s storyboard, Devpost copy, judge instructions, and final checklist. `docs/installation-and-judge-guide.md` is the fill-in-ready install/trial guide with placeholders for the demo site, app ID, and MCP webtrigger URL.
 
 ### Troubleshooting
 
