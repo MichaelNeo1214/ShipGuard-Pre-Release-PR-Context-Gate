@@ -207,11 +207,14 @@ Daftar lengkap edge-case ada di `docs/ux-wireframe-flow.md`.
 npm install
 node --check scripts/seed-demo.mjs
 node --check scripts/verify-mock-workspace.mjs
+node --check scripts/verify-edge-cases.mjs
 npx tsc --noEmit
 npm run build
 npm audit
 $env:SHIPGUARD_USE_MOCK_GRAPH = 'true'
 node scripts/verify-mock-workspace.mjs
+$env:SHIPGUARD_MCP_BEARER_TOKEN = '0123456789abcdef'  # test-only value
+node scripts/verify-edge-cases.mjs
 forge lint
 ```
 

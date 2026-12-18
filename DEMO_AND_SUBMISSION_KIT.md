@@ -229,6 +229,8 @@ Expected:
 ```powershell
 npm install
 node --check scripts/seed-demo.mjs
+node --check scripts/verify-mock-workspace.mjs
+node --check scripts/verify-edge-cases.mjs
 npx tsc --noEmit
 npm run build
 forge lint
@@ -236,6 +238,16 @@ npm audit
 ```
 
 All commands must exit `0`. `npm audit` passes with zero vulnerabilities at all severities via the documented `prosemirror-view` override; see `README.md` section 12 for details.
+
+For offline edge-case coverage, run the dedicated suite after `npm run build`:
+
+```powershell
+$env:SHIPGUARD_USE_MOCK_GRAPH = 'true'
+$env:SHIPGUARD_MCP_BEARER_TOKEN = '0123456789abcdef'  # test-only value
+node scripts/verify-edge-cases.mjs
+```
+
+Expected: `Edge-case checks passed: 19`.
 
 ---
 
