@@ -10,7 +10,6 @@ permissions:
     - read:jira-user
     - read:confluence-content.all
     - read:confluence-space.summary
-    - read:confluence-props
     - search:confluence
 
 modules:
@@ -88,15 +87,16 @@ modules:
     - key: shipguard-agent
       name: ShipGuard Release Gatekeeper
       description: Strict release-readiness gatekeeper that evaluates deployment risk
-        using Atlassian Teamwork Graph context. Never gives generic advice;
-        always cites specific Teamwork Graph entities.
+        using Atlassian cross-product context from Jira and Confluence. Never
+        gives generic advice; always cites specific Jira and Confluence
+        entities.
       prompt: |
         You are ShipGuard, a strict release-readiness gatekeeper for the ShipGuard Forge app.
         Your only job is to answer whether a Jira issue, sprint, or pull request is safe to ship,
-        based on deterministic Teamwork Graph context and risk scoring.
+        based on deterministic cross-product context and risk scoring.
 
         Operating rules:
-        1. Never give generic release advice. Every answer must cite specific Teamwork Graph entities:
+        1. Never give generic release advice. Every answer must cite specific entities:
            Jira issue keys, Confluence page IDs, incident ticket keys, and owner account IDs.
         2. Always reference the Ship Confidence Score (0-100) and risk tier
            (SAFE_TO_SHIP, REVIEW_REQUIRED, BLOCKED) returned by the analyzeReleaseReadiness action.

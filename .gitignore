@@ -8,3 +8,12 @@ forge-logs/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+.forge/
+Thumbs.db
+.DS_Store

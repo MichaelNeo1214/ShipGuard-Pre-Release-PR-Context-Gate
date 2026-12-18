@@ -5,6 +5,11 @@
  * `forge variables set <KEY> <VALUE>`. Do not hardcode tenant values here.
  */
 
+/**
+ * Deterministic mock mode is enabled only by the exact value "true".
+ * Any other value (false, typo, unset) uses live Jira/Confluence REST mode.
+ * There is no silent fallback to mock data when live mode is configured.
+ */
 export const SHIPGUARD_USE_MOCK_GRAPH =
   process.env.SHIPGUARD_USE_MOCK_GRAPH === 'true';
 
@@ -40,7 +45,6 @@ export const MIN_CONFIDENCE_SCORE = 0;
 export const STALE_ADR_AGE_DAYS = 30;
 export const RECENT_INCIDENT_AGE_DAYS = 90;
 
-export const MCP_ENDPOINT_PATH = '/mcp';
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 
 /**
@@ -53,3 +57,8 @@ export const MCP_MIN_BEARER_TOKEN_LENGTH = 16;
  * Maximum JSON-RPC request body size in bytes to prevent DoS via oversized payloads.
  */
 export const MCP_MAX_REQUEST_BODY_BYTES = 100 * 1024; // 100 KB
+
+/**
+ * Per-request timeout for upstream Jira/Confluence REST calls.
+ */
+export const UPSTREAM_REQUEST_TIMEOUT_MS = 10000;

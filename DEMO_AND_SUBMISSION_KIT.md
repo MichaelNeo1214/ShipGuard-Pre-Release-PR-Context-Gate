@@ -113,10 +113,10 @@ The score is deterministic: base 100, minus 35 per active blocker, minus 20 per 
 ### How we built it
 
 - **Forge serverless backend (`nodejs22.x`)** with strict TypeScript, `@forge/api`, `@forge/resolver`, and `@forge/react`.
-- **Manifest:** declared `action` modules (the documented schema), a `rovo:agent` referencing all three actions, a `jira:issuePanel`, and the `mcpEndpoint` webtrigger. Scopes are limited to Jira read/write/user and Confluence read/space/property access plus `search:confluence` for CQL ADR lookup; no external fetch permission is declared.
+- **Manifest:** declared `action` modules (the documented schema), a `rovo:agent` referencing all three actions, a `jira:issuePanel`, and the `mcpEndpoint` webtrigger. Scopes are limited to Jira read/write/user and Confluence content/space read access plus `search:confluence` for CQL ADR lookup; no external fetch permission is declared and the unused `read:confluence-props` scope was removed.
 - **Context provider:** deterministic mock dataset for the demo and a live adapter using Jira issue links, project components, Jira JQL incident labels, and Confluence CQL search. Confluence failures degrade gracefully.
 - **Risk engine:** transparent weights and thresholds shared by UI, Rovo, and MCP paths.
-- **Security:** fail-closed timing-safe bearer authentication on MCP, 100 KB request limit, JSON-RPC notification support, prototype-pollution sanitization, regex validation for issue/project keys and account IDs, summary validation, untrusted-text sanitization, and typed valid ADF output.
+- **Security:** fail-closed fixed-length SHA-256 timing-safe bearer authentication with strict `Bearer <token>` parsing on MCP, 100 KB UTF-8 byte request limit, strict JSON Schemas and runtime argument allowlist, JSON-RPC notification support, prototype-pollution sanitization with a 32-level depth cap, regex validation for issue/project keys and account IDs, summary validation with bidi/control rejection, untrusted-text sanitization (control, bidi, zero-width characters), HTTPS-only link/URL checks, 10-second upstream timeouts, context-bound UI resolvers with server-derived owners, structured non-PII audit logs, and typed valid ADF output labeled with the mock/live data source.
 - **Demo operations:** idempotent Node seeder for Jira project `PROJ`, component `checkout-core`, Confluence space `ARCH`, ADR-014, and issues `PROJ-100`, `PROJ-99`, and `PROJ-101`.
 
 ### Challenges we ran into
@@ -178,6 +178,7 @@ Replace `<...>` placeholders before sharing with judges. Never send real bearer 
 3. Verify:
    - Tier lozenge shows `BLOCKED`.
    - Ship Confidence Score is `20/100`.
+   - Data source shows `Mock demo data (not live tenant state)` when mock mode is active.
    - Risk Signals list `ACTIVE_BLOCKER` (`PROJ-100`, `-35`), `STALE_ADR` (`ADR-014`, drift 47 days, `-20`), and `RECENT_COMPONENT_INCIDENT` (`PROJ-99`, P1, `-25`).
    - Recommended Mitigations cites the same entities.
    - Clicking **Show IDE MCP Config** displays JSON with placeholders and never a live secret.
@@ -217,7 +218,7 @@ Expected:
 - `initialize` returns `protocolVersion: 2024-11-05`.
 - `notifications/initialized` returns HTTP `202` with empty body.
 - `tools/list` returns `shipguard_check_pr_context`, `shipguard_get_blocking_graph`, `shipguard_trigger_mitigation`.
-- `shipguard_check_pr_context` returns `score: 20`, `tier: "BLOCKED"`, `safeToShip: false`, and three signals.
+- `shipguard_check_pr_context` returns `score: 20`, `tier: "BLOCKED"`, `safeToShip: false`, `source: "mock"`, and three signals.
 - Invalid issue key returns JSON-RPC error `-32602`.
 
 ### D. Local verification commands
@@ -228,10 +229,10 @@ node --check scripts/seed-demo.mjs
 npx tsc --noEmit
 npm run build
 forge lint
-npm audit --audit-level=high
+npm audit
 ```
 
-All commands must exit `0`. The audit passes with zero vulnerabilities via the documented `prosemirror-view` override; see `README.md` section 12 for details.
+All commands must exit `0`. `npm audit` passes with zero vulnerabilities at all severities via the documented `prosemirror-view` override; see `README.md` section 12 for details.
 
 ---
 
@@ -243,17 +244,20 @@ All commands must exit `0`. The audit passes with zero vulnerabilities via the d
 - [ ] `npx tsc --noEmit` exits `0`.
 - [ ] `npm run build` exits `0`.
 - [ ] `forge lint` exits `0`.
-- [ ] `npm audit --audit-level=high` exits `0` (zero vulnerabilities; see `README.md` section 12).
+- [ ] `npm audit` exits `0` (zero vulnerabilities at all severities; see `README.md` section 12).
+- [ ] Read `AUDIT_SECURITY_PRIVACY_REPORT.md`, `SECURITY.md`, and `PRIVACY.md`; replace contact placeholders.
+- [ ] Rotate `SHIPGUARD_MCP_BEARER_TOKEN` and scrub Git history (or keep the repository private) before publishing, because an earlier commit in this repository's history contained `mcp.json`/`mcp.example.json` token material. Do not print the token while doing this.
 - [ ] Final `forge deploy -e development --non-interactive` exits `0`.
 - [ ] `forge install --upgrade` completed for both Jira and Confluence.
 - [ ] `forge install list -e development --json` shows both products up to date.
 - [ ] `forge variables list -e development --json` contains required keys only; no values printed.
 - [ ] `mcpEndpoint` webtrigger exists and returns `401` without auth.
 
-### Local MCP secret refresh (blocking manual step observed in this workspace)
+### Forge CLI login and live MCP secret step (blocking manual step observed in this workspace)
 
-- [ ] Local `mcp.json` currently has a stale 32-character token while the encrypted Forge `development` variable is 64 characters. Update local `mcp.json` with the current encrypted variable value through a private channel (do not print or commit it).
-- [ ] Re-run the live MCP smoke test and confirm `initialize` and `tools/list` return HTTP `200`, `notifications/initialized` returns `202`, and `shipguard_check_pr_context` returns `20 / BLOCKED` in mock mode.
+- [ ] The local Forge CLI has no stored login and `FORGE_EMAIL` / `FORGE_API_TOKEN` are unset. Run `forge login` in an interactive terminal, then rerun `forge lint`, `forge deploy -e development`, `forge install --upgrade` (Jira + Confluence), and `forge webtrigger list`.
+- [ ] Local `mcp.json` is untracked and its token is not read by any script in this repository. Compare its `Authorization` token against the current encrypted Forge `development` variable `SHIPGUARD_MCP_BEARER_TOKEN` through a private channel (do not print or commit it) and update the local file if they differ.
+- [ ] Re-run the live MCP smoke test and confirm unauthenticated returns `401`, `initialize` and `tools/list` return HTTP `200`, `notifications/initialized` returns `202`, and `shipguard_check_pr_context` returns `20 / BLOCKED` in mock mode.
 - [ ] Do not rotate or unset the Forge variable unless intentionally rotating for security; if rotated, update local `mcp.json` and redeploy.
 
 ### Demo workspace and browser checks

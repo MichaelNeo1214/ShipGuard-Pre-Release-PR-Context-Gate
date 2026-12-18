@@ -22,6 +22,7 @@ import {
   validateSummary,
 } from '../utils/inputValidation';
 import { createMitigationSubtask } from '../rovo/actions';
+import { logAudit } from '../utils/auditLog';
 
 /* ======================================================================== */
 /* JSON-RPC helpers                                                         */
@@ -94,6 +95,14 @@ function mcpErrorContentResult(text: string): unknown {
 /* MCP tool definitions                                                     */
 /* ======================================================================== */
 
+const ISSUE_KEY_SCHEMA = {
+  type: 'string',
+  description: 'Jira issue key (e.g. PROJ-101)',
+  pattern: '^[A-Z][A-Z0-9]{1,9}-\\d{1,8}$',
+  minLength: 4,
+  maxLength: 19,
+};
+
 const MCP_TOOLS: McpTool[] = [
   {
     name: 'shipguard_check_pr_context',
@@ -102,10 +111,7 @@ const MCP_TOOLS: McpTool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        issueKey: {
-          type: 'string',
-          description: 'Jira issue key (e.g. PROJ-101)',
-        },
+        issueKey: ISSUE_KEY_SCHEMA,
       },
       required: ['issueKey'],
       additionalProperties: false,
@@ -118,10 +124,7 @@ const MCP_TOOLS: McpTool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        issueKey: {
-          type: 'string',
-          description: 'Jira issue key (e.g. PROJ-101)',
-        },
+        issueKey: ISSUE_KEY_SCHEMA,
       },
       required: ['issueKey'],
       additionalProperties: false,
@@ -130,21 +133,23 @@ const MCP_TOOLS: McpTool[] = [
   {
     name: 'shipguard_trigger_mitigation',
     description:
-      'Creates a mitigation Jira subtask assigned to the component owner directly from the developer IDE.',
+      'Creates a mitigation Jira subtask for an issue and assigns it to the component owner when available.',
     inputSchema: {
       type: 'object',
       properties: {
-        parentIssueKey: {
-          type: 'string',
-          description: 'Parent Jira issue key (e.g. PROJ-101)',
-        },
+        parentIssueKey: ISSUE_KEY_SCHEMA,
         summary: {
           type: 'string',
           description: 'Mitigation subtask summary (max 255 characters)',
+          minLength: 1,
+          maxLength: 255,
         },
         ownerAccountId: {
           type: 'string',
           description: 'Optional Atlassian account ID for the assignee',
+          pattern: '^[a-zA-Z0-9:_-]{5,128}$',
+          minLength: 5,
+          maxLength: 128,
         },
       },
       required: ['parentIssueKey', 'summary'],
@@ -153,30 +158,38 @@ const MCP_TOOLS: McpTool[] = [
   },
 ];
 
+const TOOL_ALLOWED_ARGS: Record<string, readonly string[]> = {
+  shipguard_check_pr_context: ['issueKey'],
+  shipguard_get_blocking_graph: ['issueKey'],
+  shipguard_trigger_mitigation: ['parentIssueKey', 'summary', 'ownerAccountId'],
+};
+
 /* ======================================================================== */
 /* Bearer token verification (fail-closed + timing-safe)                   */
 /* ======================================================================== */
 
 /**
- * Validates MCP bearer token configuration at load time.
- * Returns the configured token bytes, or null if no token is configured.
+ * Validates MCP bearer token configuration at load time and returns a
+ * fixed-length SHA-256 digest. Returns null if no usable token is configured.
  */
-function getConfiguredToken(): Buffer | null {
-  if (!SHIPGUARD_MCP_BEARER_TOKEN || SHIPGUARD_MCP_BEARER_TOKEN.length === 0) {
+function getConfiguredTokenHash(): Buffer | null {
+  const token = SHIPGUARD_MCP_BEARER_TOKEN;
+  if (!token || token.length < MCP_MIN_BEARER_TOKEN_LENGTH) {
     return null;
   }
-  if (SHIPGUARD_MCP_BEARER_TOKEN.length < MCP_MIN_BEARER_TOKEN_LENGTH) {
+  // Bearer tokens must be visible ASCII without whitespace or control chars.
+  if (!/^[\x21-\x7E]+$/.test(token)) {
     return null;
   }
-  return Buffer.from(SHIPGUARD_MCP_BEARER_TOKEN, 'utf8');
+  return crypto.createHash('sha256').update(token, 'utf8').digest();
 }
 
-const CONFIGURED_TOKEN: Buffer | null = getConfiguredToken();
+const CONFIGURED_TOKEN_HASH: Buffer | null = getConfiguredTokenHash();
 
 /**
  * Performs timing-safe comparison of the provided bearer token against the
- * configured token. Returns true only if tokens match exactly and a token
- * is configured. Fail-closed: missing/short configured token => always false.
+ * configured token hash. Returns true only if tokens match exactly and a token
+ * is configured. Fail-closed: missing/short/invalid configured token => false.
  */
 function getAuthorizationHeader(
   headers: WebTriggerRequest['headers']
@@ -194,8 +207,8 @@ function getAuthorizationHeader(
 }
 
 function verifyBearerToken(headers: WebTriggerRequest['headers']): boolean {
-  const configured = CONFIGURED_TOKEN;
-  if (!configured) {
+  const configuredHash = CONFIGURED_TOKEN_HASH;
+  if (!configuredHash) {
     // No valid token configured — fail closed, reject all requests
     return false;
   }
@@ -205,17 +218,17 @@ function verifyBearerToken(headers: WebTriggerRequest['headers']): boolean {
     return false;
   }
 
-  const bearerPrefix = 'Bearer ';
-  if (!headerToken.startsWith(bearerPrefix)) {
+  // Strict single-space "Bearer <token>" with no trailing/extra whitespace.
+  const match = /^Bearer ([^\s]+)$/.exec(headerToken);
+  if (!match) {
     return false;
   }
 
-  const provided = Buffer.from(headerToken.slice(bearerPrefix.length), 'utf8');
-  if (provided.length !== configured.length) {
-    return false;
-  }
-
-  return crypto.timingSafeEqual(provided, configured);
+  const providedHash = crypto
+    .createHash('sha256')
+    .update(match[1], 'utf8')
+    .digest();
+  return crypto.timingSafeEqual(providedHash, configuredHash);
 }
 
 /* ======================================================================== */
@@ -352,7 +365,7 @@ async function handleCheckPrContext(
         score: analysis.score,
         tier: analysis.tier,
         safeToShip: analysis.tier === 'SAFE_TO_SHIP',
-        source: context.source,
+        source: analysis.source,
         signals: analysis.breakdown.signals,
         mitigations: analysis.mitigations,
         generatedAt: analysis.generatedAt,
@@ -447,6 +460,7 @@ async function handleTriggerMitigation(
         success: creation.success,
         score: analysis.score,
         tier: analysis.tier,
+        source: context.source,
       },
       null,
       2
@@ -458,6 +472,16 @@ async function dispatchTool(
   name: string,
   args: Record<string, unknown>
 ): Promise<unknown> {
+  if (!Object.prototype.hasOwnProperty.call(TOOL_ALLOWED_ARGS, name)) {
+    throw new McpProtocolError(-32602, 'Unknown tool');
+  }
+  const allowedArgs = TOOL_ALLOWED_ARGS[name];
+  for (const key of Object.keys(args)) {
+    if (!allowedArgs.includes(key)) {
+      throw new McpProtocolError(-32602, 'Unexpected tool argument');
+    }
+  }
+
   switch (name) {
     case 'shipguard_check_pr_context':
       return handleCheckPrContext(args);
@@ -466,8 +490,30 @@ async function dispatchTool(
     case 'shipguard_trigger_mitigation':
       return handleTriggerMitigation(args);
     default:
-      throw new McpProtocolError(-32602, `Unknown tool: ${name}`);
+      throw new McpProtocolError(-32602, 'Unknown tool');
   }
+}
+
+/* ======================================================================== */
+/* Audit label helpers (never log user-controlled strings verbatim)         */
+/* ======================================================================== */
+
+function safeMethodForAudit(method: string): string {
+  switch (method) {
+    case 'initialize':
+    case 'notifications/initialized':
+    case 'tools/list':
+    case 'tools/call':
+      return method;
+    default:
+      return 'unknown_method';
+  }
+}
+
+function safeToolNameForAudit(name: string): string {
+  return Object.prototype.hasOwnProperty.call(TOOL_ALLOWED_ARGS, name)
+    ? name
+    : 'unknown_tool';
 }
 
 /* ======================================================================== */
@@ -479,17 +525,38 @@ export async function mcpHandler(
 ): Promise<WebTriggerResponse> {
   // Fail-closed authentication
   if (!verifyBearerToken(req.headers)) {
+    logAudit({
+      surface: 'mcp',
+      action: 'request',
+      outcome: 'rejected',
+      statusCode: 401,
+      errorCategory: 'unauthorized',
+    });
     return jsonHttpResponse(401, { error: 'Unauthorized' });
   }
 
   // Payload size limit (DoS protection)
   const sizeCheck = checkPayloadSize(req.body);
   if (sizeCheck) {
+    logAudit({
+      surface: 'mcp',
+      action: 'request',
+      outcome: 'rejected',
+      statusCode: 413,
+      errorCategory: 'payload_too_large',
+    });
     return sizeCheck;
   }
 
   const { request, error } = parseJsonRpcRequest(req.body);
   if (error || !request) {
+    logAudit({
+      surface: 'mcp',
+      action: 'request',
+      outcome: 'rejected',
+      statusCode: error?.statusCode ?? 400,
+      errorCategory: 'invalid_json_rpc',
+    });
     return (
       error ??
       jsonHttpResponse(400, errorResponse(null, -32600, 'Invalid Request'))
@@ -500,11 +567,27 @@ export async function mcpHandler(
 
   // JSON-RPC notifications (no id) are acknowledged with HTTP 202 and no body.
   if (id === undefined) {
+    logAudit({
+      surface: 'mcp',
+      action: safeMethodForAudit(method),
+      outcome: 'success',
+      statusCode: 202,
+    });
     return emptyAcceptedResponse();
   }
 
+  const auditAction = safeMethodForAudit(method);
+  const auditTool =
+    method === 'tools/call' &&
+    params &&
+    typeof params['name'] === 'string'
+      ? safeToolNameForAudit(params['name'])
+      : undefined;
+  const toolAuditField = auditTool ? { tool: auditTool } : {};
+
   try {
     let result: unknown;
+    let toolExecutionFailed = false;
 
     switch (method) {
       case 'initialize':
@@ -521,6 +604,12 @@ export async function mcpHandler(
         break;
 
       case 'notifications/initialized':
+        logAudit({
+          surface: 'mcp',
+          action: 'notifications/initialized',
+          outcome: 'success',
+          statusCode: 202,
+        });
         return emptyAcceptedResponse();
 
       case 'tools/list':
@@ -556,22 +645,54 @@ export async function mcpHandler(
             throw err;
           }
           // Return tool execution failures as MCP tool results with isError=true.
-          result = mcpErrorContentResult(
-            err instanceof Error ? err.message : 'Tool execution failed'
-          );
+          // Use a generic message so internal URLs, status details, or env names
+          // never leak to the client.
+          result = mcpErrorContentResult('Tool execution failed');
+          toolExecutionFailed = true;
         }
         break;
       }
 
       default:
-        throw new McpProtocolError(-32601, `Method not found: ${method}`);
+        throw new McpProtocolError(-32601, 'Method not found');
     }
 
+    logAudit({
+      surface: 'mcp',
+      action: auditAction,
+      ...toolAuditField,
+      outcome: toolExecutionFailed ? 'failure' : 'success',
+      statusCode: 200,
+      ...(toolExecutionFailed
+        ? { errorCategory: 'tool_execution_failed' }
+        : {}),
+    });
     return jsonHttpResponse(200, successResponse(id, result));
   } catch (err) {
     if (err instanceof McpProtocolError) {
+      logAudit({
+        surface: 'mcp',
+        action: auditAction,
+        ...toolAuditField,
+        outcome: 'failure',
+        statusCode: 200,
+        errorCategory:
+          err.code === -32601
+            ? 'method_not_found'
+            : err.code === -32602
+              ? 'invalid_params'
+              : 'protocol_error',
+      });
       return jsonHttpResponse(200, errorResponse(id, err.code, err.message));
     }
+    logAudit({
+      surface: 'mcp',
+      action: auditAction,
+      ...toolAuditField,
+      outcome: 'failure',
+      statusCode: 500,
+      errorCategory: 'internal_error',
+    });
     // Generic internal error — never leak stack traces, internal URLs, or env vars
     return jsonHttpResponse(500, errorResponse(id, -32603, 'Internal error'));
   }

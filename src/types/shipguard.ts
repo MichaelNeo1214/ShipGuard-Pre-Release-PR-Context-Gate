@@ -21,7 +21,6 @@ export interface JiraIssue {
   status: string;
   statusCategory: 'To Do' | 'In Progress' | 'Done';
   assigneeAccountId?: string;
-  reporterAccountId?: string;
   components: string[];
   created: string;
   updated: string;
@@ -54,7 +53,6 @@ export interface IncidentTicket {
 export interface ComponentOwner {
   accountId: string;
   displayName: string;
-  email?: string;
   components: string[];
 }
 
@@ -125,6 +123,7 @@ export interface GateAnalysisResult {
     incidents: IncidentTicket[];
     owners: ComponentOwner[];
   };
+  source: 'mock' | 'live';
   generatedAt: string;
 }
 
@@ -266,6 +265,10 @@ export interface GetGateAnalysisOutput {
 
 export interface ExecuteMitigationInput {
   parentIssueKey: string;
+  /**
+   * Optional legacy field. The UI resolver ignores this value and derives the
+   * assignee from server-side analysis evidence.
+   */
   ownerAccountId?: string;
 }
 

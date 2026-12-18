@@ -26,7 +26,7 @@ The app runs on Forge serverless functions (`nodejs22.x`). Scoring and policy en
 | Default demo mode | `SHIPGUARD_USE_MOCK_GRAPH=true` in `development` |
 | Demo issue | `PROJ-101` (mock score `20 / 100`, tier `BLOCKED`) |
 
-**Repository hygiene:** `mcp.json`, `.env*`, `node_modules/`, and `dist/` are ignored and untracked from the Git index. Only source, config, docs, lockfile, and scripts belong in version control.
+**Repository hygiene:** `mcp.json`, `.env*`, key/secret files, `node_modules/`, and `dist/` are ignored, and `mcp.json` is untracked from the Git index. Only source, config, docs, lockfile, and scripts belong in version control. See `SECURITY.md`, `PRIVACY.md`, and `AUDIT_SECURITY_PRIVACY_REPORT.md` for the security, privacy, and audit posture.
 
 ---
 
@@ -70,7 +70,7 @@ ShipGuard turns those signals into one deterministic gate result with explicit e
 | Incidents | `PROJ-99` P1 on `checkout-core` | Jira JQL `labels = "shipguard-incident"` within 90 days; severity/component parsed from labels |
 | Owners | Sarah Chen for `checkout-core` | Jira component leads for components on the target issue |
 
-All Jira/Confluence text fields pass through `sanitizeUntrustedText()` before leaving the provider. Confluence and incident/owner failures degrade gracefully instead of blocking the Jira gate.
+All Jira/Confluence text fields — including status names, component names, incident text, and owner display names — pass through `sanitizeUntrustedText()` before leaving the provider. It strips C0/C1 controls, Unicode bidi overrides and zero-width characters, neutralizes template markers, and truncates to 10,000 characters. Upstream REST calls use a 10-second timeout. Confluence, incident, and owner lookup failures degrade gracefully with a `console.warn` diagnostic (HTTP status only, no secrets) instead of blocking the Jira gate.
 
 ### Risk engine (`src/services/riskScorer.ts`)
 
@@ -78,21 +78,23 @@ All Jira/Confluence text fields pass through `sanitizeUntrustedText()` before le
 - Per-signal deductions and clamped 0–100 total.
 - Deterministic tier selection.
 - Mitigation generation with citations and owner account IDs.
-- Server-side recomputation in the UI resolver and MCP tool paths; client-supplied analysis is never trusted.
+- Server-side recomputation in the UI resolver and MCP tool paths; client-supplied score/analysis and owner payloads are never trusted.
+- An explicit `source` field (`mock` or `live`) is included in every `GateAnalysisResult` and shown in the UI, ADF report, and MCP responses.
 
 ### Jira issue panel (`src/frontend/index.tsx`, `src/resolvers/uiBridge.ts`)
 
 - Detects the current issue key from Forge issue context.
-- Shows tier lozenge, score, evaluation time, risk signals, active blockers, stale ADRs, incidents, owners, and mitigations.
+- Shows tier lozenge, score, data source (`Mock demo data` or `Live Jira/Confluence data`), evaluation time, risk signals, active blockers, stale ADRs, incidents, owners, and mitigations.
+- Validates links before rendering them; only plain HTTPS URLs become clickable.
 - Actions: **Create Mitigation Subtask**, **Post Audit Report to Jira**, **Re-Evaluate Gate**, **Show/Hide IDE MCP Config**.
-- Resolver contract:
+- Resolver contract (every resolver is bound to the Forge issue context when present):
 
 | Resolver | Payload | Behavior |
 |----------|---------|----------|
-| `getGateAnalysis` | `{ issueKey? }` | Reads context, scores risk, returns `GateAnalysisResult` |
-| `executeMitigation` | `{ parentIssueKey, ownerAccountId? }` | Recomputes analysis server-side, derives a valid summary, delegates to `createMitigationSubtask` |
-| `postReportToJira` | `{ issueKey? }` | Validates input and posts valid ADF audit comment |
-| `getMcpConfigSnippet` | — | Returns HTTP `url` + `headers.Authorization` snippet with a token placeholder |
+| `getGateAnalysis` | `{ issueKey? }` | Requires a matching issue context when present; scores risk and returns `GateAnalysisResult` |
+| `executeMitigation` | `{ parentIssueKey?, ownerAccountId? }` | Requires a matching context; ignores client-supplied owner, recomputes server-side, derives owner from analysis, delegates to `createMitigationSubtask` |
+| `postReportToJira` | `{ issueKey? }` | Requires a matching context; validates input and posts a valid ADF audit comment with data source |
+| `getMcpConfigSnippet` | — | Returns HTTP `url` + `headers.Authorization` snippet with a token placeholder; non-HTTPS endpoint values fall back to the placeholder |
 
 ### Rovo Agent and actions (`manifest.yml`, `src/rovo/actions.ts`)
 
@@ -111,8 +113,8 @@ The `rovo:agent` module references all three action keys in `actions:` and inclu
 | `initialize` | Returns `protocolVersion: 2024-11-05`, tools capability, server info |
 | `notifications/initialized` | JSON-RPC notification without `id` accepted with HTTP `202` and empty body |
 | Any notification without `id` | Acknowledged with HTTP `202` and no JSON-RPC response |
-| `tools/list` | Returns the three ShipGuard tools and JSON Schemas |
-| `tools/call` | Dispatches to `shipguard_check_pr_context`, `shipguard_get_blocking_graph`, or `shipguard_trigger_mitigation` |
+| `tools/list` | Returns the three ShipGuard tools with strict JSON Schemas (`additionalProperties: false`, `pattern`, `minLength`, `maxLength`) |
+| `tools/call` | Dispatches to `shipguard_check_pr_context`, `shipguard_get_blocking_graph`, or `shipguard_trigger_mitigation`; runtime argument allowlist rejects unknown keys |
 
 | MCP tool | Arguments | Result |
 |----------|-----------|--------|
@@ -203,6 +205,9 @@ Data flow for an analysis:
 ├── .gitignore
 ├── README.md
 ├── DEMO_AND_SUBMISSION_KIT.md
+├── SECURITY.md
+├── PRIVACY.md
+├── AUDIT_SECURITY_PRIVACY_REPORT.md
 ├── scripts/
 │   └── seed-demo.mjs
 └── src/
@@ -210,6 +215,7 @@ Data flow for an analysis:
     ├── config/constants.ts
     ├── types/shipguard.ts
     ├── utils/inputValidation.ts
+    ├── utils/auditLog.ts
     ├── services/teamworkGraph.ts
     ├── services/riskScorer.ts
     ├── rovo/actions.ts
@@ -258,7 +264,8 @@ Actions validate primitive inputs before mutation:
 - Project keys use `requireValidProjectKey`.
 - Summaries are trimmed, single-line, non-empty, and capped at 255 characters.
 - Owner account IDs are format-checked before assignment.
-- Subtask issue type IDs are resolved dynamically from the project's issue types (`subtask: true`) instead of hardcoding `Sub-task`.
+- Subtask issue type IDs are resolved dynamically from the project's issue types (`subtask: true` or `hierarchyLevel: -1`) instead of hardcoding `Sub-task`.
+- When `ownerAccountId` is omitted, the action resolves the primary component owner from the context provider and validates the account ID; if that fails, the subtask is created unassigned instead of failing.
 - Parent issue existence and required response fields are checked before creation.
 - Jira HTTP responses are checked for success before returning IDs.
 
@@ -295,13 +302,15 @@ The UI resolver returns this same shape and never returns the live bearer token.
 
 ### Protocol behavior
 
-- Unauthenticated or malformed auth requests: HTTP `401`.
+- Unauthenticated, missing/short/invalid configured token, malformed `Bearer <token>`, extra whitespace/trailing tokens, or query-string-only tokens: HTTP `401`.
+- Fixed-length SHA-256 hash comparison with `crypto.timingSafeEqual`; header lookup is case-insensitive; tokens must be at least 16 visible ASCII characters.
 - Notification without `id` (for example `notifications/initialized`): HTTP `202`, empty body.
 - `initialize` / `tools/list` / successful `tools/call`: HTTP `200` JSON-RPC envelope.
-- Invalid tool name, missing/invalid tool arguments, unknown method: JSON-RPC error `-32602` / `-32601`.
-- Parse error: HTTP `400`, `-32700`; body over 100 KB: HTTP `413`.
-- Tool runtime failures in `tools/call` are returned as MCP tool results with `isError: true`.
+- Invalid tool name, unexpected/missing/invalid tool arguments, unknown method: JSON-RPC error `-32602` / `-32601`; error messages do not echo untrusted names.
+- Parse error or invalid JSON-RPC envelope: HTTP `400`, `-32700` / `-32600`; body over 100 KB (UTF-8 byte length): HTTP `413`.
+- Tool runtime failures in `tools/call` are returned as MCP tool results with `isError: true` and a generic message.
 - Unexpected internal failures return a generic `-32603` error without stack traces, tokens, or environment values.
+- Structured audit logs record surface, static action/tool name, outcome, status code, and error category — never tokens, headers, issue keys, account IDs, or ticket text.
 
 ### Smoke test example (PowerShell)
 
@@ -342,7 +351,7 @@ npm run build
 forge lint
 ```
 
-Each command must exit with code `0` before deployment. `npm audit --audit-level=high` also exits `0` with zero known vulnerabilities; see section 12 for the `prosemirror-view` override.
+Each command must exit with code `0` before deployment. `npm audit` reports `0` vulnerabilities at all severities (low, moderate, high, critical); see section 12 for the `prosemirror-view` override.
 
 ### Environment variables
 
@@ -352,7 +361,7 @@ Set values in the Forge `development` environment, never in source files:
 |----------|----------|-----------|-------|
 | `SHIPGUARD_JIRA_BASE_URL` | Yes | No | Jira site base URL, for example `https://<YOUR_SITE>` |
 | `SHIPGUARD_CONFLUENCE_BASE_URL` | Yes | No | Confluence site base URL, for example `https://<YOUR_SITE>` |
-| `SHIPGUARD_USE_MOCK_GRAPH` | Yes | No | `true` for deterministic demo data; `false` for live Jira/Confluence REST context |
+| `SHIPGUARD_USE_MOCK_GRAPH` | Yes | No | Exact `true` for deterministic demo data; any other value (including unset/typo) uses live Jira/Confluence REST context — there is no silent mock fallback |
 | `SHIPGUARD_MCP_BEARER_TOKEN` | Yes | Yes | Minimum 16 characters; set through Forge's interactive encrypted variable prompt and never commit or print it |
 | `SHIPGUARD_MCP_ENDPOINT_URL` | No | No | Public webtrigger URL used only for the UI snippet; omitted means placeholder |
 
@@ -400,16 +409,19 @@ Store the resulting URL only in your local `mcp.json` (ignored by Git) or as the
 
 ### Implemented controls
 
-- **Fail-closed MCP authentication:** Missing, empty, or shorter-than-16-character configured tokens reject every request. Comparison uses length check plus `crypto.timingSafeEqual`; header lookup is case-insensitive.
-- **Request limits:** 100 KB maximum body size; parse errors and invalid JSON-RPC shapes return structured errors.
-- **Prototype-pollution defense:** Parsed JSON-RPC payloads recursively strip `__proto__`, `constructor`, and `prototype` keys, including nested arrays/objects.
-- **Input validation:** Issue keys, project keys, account IDs, and summaries are validated before REST/JQL/ADF use. JQL/CQL values are URL-encoded; issue keys are regex-constrained.
-- **Untrusted text sanitization:** Jira/Confluence strings strip control characters, neutralize backticks and `${` markers, and truncate to 10,000 characters.
-- **Valid ADF only:** Audit comments and subtask descriptions are built from typed ADF nodes; no empty paragraphs or Markdown syntax inside ADF.
-- **Least privilege manifest:** Scopes are limited to `read:jira-work`, `write:jira-work`, `read:jira-user`, `read:confluence-content.all`, `read:confluence-space.summary`, `read:confluence-props`, and `search:confluence` (required for Confluence CQL ADR lookup). There is no external fetch permission because the app uses Forge's built-in Jira/Confluence request APIs.
-- **Server-side write validation:** Mitigation creation re-validates inputs, resolves subtask issue types dynamically, checks HTTP response success, and is reused by both Rovo and MCP paths.
+- **Fail-closed MCP authentication:** Missing, empty, shorter-than-16-character, or non-visible-ASCII configured tokens reject every request. Verification requires strict single-space `Bearer <token>` and compares fixed-length SHA-256 hashes with `crypto.timingSafeEqual`; header lookup is case-insensitive. Query-string and JSON-body tokens are ignored.
+- **Request limits:** 100 KB maximum body size measured in UTF-8 bytes; parse errors and invalid JSON-RPC shapes return structured errors.
+- **Prototype-pollution and depth defense:** Parsed JSON-RPC payloads recursively strip `__proto__`, `constructor`, and `prototype` keys, with a recursion depth cap of 32 so deeply nested JSON cannot exhaust the stack.
+- **Input validation:** Issue keys, project keys, account IDs, and summaries are validated before REST/JQL/ADF use; summaries reject control and bidi characters. JQL/CQL values are escaped and URL-encoded; issue keys are regex-constrained.
+- **Untrusted text sanitization:** Jira/Confluence strings strip C0/C1 controls, Unicode bidi overrides, zero-width characters, and line/paragraph separators; neutralize backticks and `${` markers; and truncate to 10,000 characters.
+- **URL safety:** Base URLs and Confluence links are limited to plain HTTPS URLs without credentials; the UI renders links only when the URL passes HTTPS validation. All upstream REST calls time out after 10 seconds.
+- **Valid ADF only:** Audit comments and subtask descriptions are built from typed ADF nodes; no empty paragraphs or Markdown syntax inside ADF. Reports include the `mock`/`live` data source.
+- **Least privilege manifest:** Scopes are limited to `read:jira-work`, `write:jira-work`, `read:jira-user`, `read:confluence-content.all`, `read:confluence-space.summary`, and `search:confluence` (required for Confluence CQL ADR lookup). The unused `read:confluence-props` scope was removed. There is no external fetch permission because the app uses Forge's built-in Jira/Confluence request APIs.
+- **Server-side write validation and context binding:** UI resolvers require payload keys to match the Forge issue context when present; `executeMitigation` ignores client-supplied owner values and derives the owner from server-side analysis. Mitigation creation re-validates inputs, resolves subtask issue types dynamically, checks HTTP response success, and is reused by both Rovo and MCP paths.
+- **Audit logging:** MCP calls, Rovo actions, and UI resolvers emit structured non-PII audit metadata (surface, static action/tool name, outcome, status code, error category). Token, header, issue key, account ID, and ticket text values are never logged.
+- **Data source labeling:** `GateAnalysisResult.source` is included in UI, ADF reports, and MCP responses so mock demo data is never confused with live tenant state.
 - **Secret redaction:** `getMcpConfigSnippet` returns only a token placeholder, never `process.env.SHIPGUARD_MCP_BEARER_TOKEN`.
-- **Git hygiene:** `.gitignore` covers `mcp.json`, `.env*`, `node_modules/`, `dist/`, and log files. `mcp.json`, `node_modules/`, and `dist/` are untracked from the Git index; local files remain on disk.
+- **Git hygiene:** `.gitignore` covers `mcp.json`, `.env*`, key/certificate files, `node_modules/`, `dist/`, `.forge/`, logs, and OS junk. `mcp.json`, `node_modules/`, and `dist/` are untracked from the Git index; local files remain on disk. If any token was ever committed, rotate it and scrub Git history before making the repository public; see `SECURITY.md`.
 
 ### Operational rules
 
@@ -424,7 +436,7 @@ Store the resulting URL only in your local `mcp.json` (ignored by Git) or as the
 
 ### Seeder (`scripts/seed-demo.mjs`)
 
-The seeder is idempotent and uses standard Jira/Confluence REST APIs with Basic auth from environment variables supplied only to the local process:
+The seeder is idempotent and uses standard Jira/Confluence REST APIs with Basic auth from environment variables supplied only to the local process. `ATLASSIAN_SITE` must be an HTTPS URL:
 
 ```powershell
 $env:ATLASSIAN_SITE = "https://<YOUR_SITE>"
@@ -466,16 +478,14 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 
 | Gate | Result |
 |------|--------|
-| `node --check scripts/seed-demo.mjs` | exit `0` |
 | `npx tsc --noEmit` | exit `0` |
 | `npm run build` | exit `0` |
-| `forge lint` | exit `0`, no issues |
-| Offline mock MCP smoke (401, initialize, notification 202, tools/list, tools/call graph, validation) | exit `0` |
-| `forge deploy -e development --non-interactive --approve MAJOR_VERSION_RULE` | exit `0`; version `3.0.0` deployed to `development` (`MAJOR_VERSION_RULE` approval for the added `search:confluence` scope) |
-| `forge install list` Jira + Confluence | both `Up-to-date` (`appVersion 3`) after `--confirm-scopes` upgrades |
-| Live MCP unauthenticated request | HTTP `401` verified |
-| Live MCP authenticated smoke | Blocked by local token mismatch: local `mcp.json` token is 32 chars while the encrypted Forge variable is 64 chars; refresh local `mcp.json` from the current Forge variable and rerun |
-| `npm audit --audit-level=high` | exit `0`; 0 vulnerabilities after `@forge/api` `8.6.1` upgrade and `prosemirror-view` `1.44.4` override (see section 12) |
+| `node --check scripts/seed-demo.mjs` | exit `0` |
+| `npm audit` (all severities) | exit `0`; `0` vulnerabilities (`info: 0, low: 0, moderate: 0, high: 0, critical: 0`) |
+| Offline manifest validation with `@forge/manifest` `validate(false, 'manifest.yml')` (same engine as `forge lint`) | `success: true`, `errors: []` |
+| Offline handler smoke on `dist/index.js` (265 checks, exit `0`): auth `401` cases (missing/wrong/short configured token/malformed Bearer/query token), initialize `200`, notifications `202`, `tools/list` 3 strict schemas, all 3 MCP tools (with offline stubbed Jira write), invalid args `-32602`, unknown method `-32601`, invalid envelope/parse `400`, multi-byte UTF-8 >100 KB `413`, deep nesting + prototype pollution strip, resolver context mismatch rejection, fallback, client owner ignored, ADF `Data Source: mock`, risk score boundaries/clamping, live adapter NaN-date and no-component owner checks, seeder HTTPS/loopback/private/credential guards, audit-log JSON/no-token/no-issue-key checks | all pass, exit `0` |
+| `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | Not run in the latest pass: the local Forge CLI has no stored login and `FORGE_EMAIL` / `FORGE_API_TOKEN` are not set. Run `forge login` (or export the two variables), then run the commands in section 9 and the smoke test in section 8. |
+| `ATLASSIAN_EMAIL` / `ATLASSIAN_API_TOKEN` | Not set in this environment. `SHIPGUARD_USE_MOCK_GRAPH=true` stays active for the scripted demo. |
 
 ---
 
@@ -499,15 +509,16 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 | Panel shows no analysis | App install is stale after manifest change | Run both `forge install --upgrade` commands |
 | `forge deploy` manifest error | Wrong module key/schema | Use top-level `action:` modules and `actions:` list in `rovo:agent`; run `forge lint` |
 | `npm audit` reports a `prosemirror-view` advisory | Transitive `@forge/react`/`@forge/bridge` chain pins `prosemirror-view < 1.42.3` | Keep `overrides.prosemirror-view` at `1.44.4`; do not downgrade `@forge/react` or `@forge/bridge` |
+| `forge lint` / `forge deploy` reports `NOT_LOGGED_IN` | No Forge CLI session and no `FORGE_EMAIL` / `FORGE_API_TOKEN` | Run `forge login`, then rerun the section 9 commands |
 
 ### Dependency hardening and advisories
 
 - Upgraded `@forge/api` from `4.3.0` to `8.6.1`, which removed the 3 moderate advisories (`@forge/egress`, `minimatch`).
 - Added `"overrides": { "prosemirror-view": "1.44.4" }` in `package.json`. The 8 high-severity findings all traced to one root advisory, GHSA-c8x8-7fp4-3x9w (ProseMirror paste-handling XSS, fixed in `1.42.3`), pulled in transitively by `@forge/react@12.6.2` and `@forge/bridge@7.5.1` through `@atlaskit/editor-prosemirror`.
-- Result: `npm audit --audit-level=high` exits `0` with `0` vulnerabilities. Re-test the Jira panel after future Atlassian package upgrades and remove the override once upstream releases ship a fixed `prosemirror-view`.
+- Result: `npm audit` reports `0` vulnerabilities at all severities. `package-lock.json` uses registry-only `https://registry.npmjs.org` tarballs with integrity hashes. One transitive package (`iframe-resizer@4.4.5`, MIT) declares a `postinstall` script (`node bin/post.js`); review it if your collaboration policy requires `--ignore-scripts`. Re-test the Jira panel after future Atlassian package upgrades and remove the override once upstream releases ship a fixed `prosemirror-view`.
 
 ### License and collaboration
 
-- `package.json` is marked `private`; choose and add a license before making the repository public for submission.
+- `package.json` is marked `private` and has no `license` field; no `LICENSE` file is present yet. Choose a license and add `LICENSE` (and a matching `license` field) before making the repository public for submission, using your own team name as the copyright holder.
 - Add submission collaborators in the Atlassian Developer Console and in the Git hosting repository as required by Codegeist rules.
 - Do not commit `.env`, `mcp.json`, or real tokens while collaborating.

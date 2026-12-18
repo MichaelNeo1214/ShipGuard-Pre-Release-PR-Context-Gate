@@ -15,11 +15,15 @@ import {
   SHIPGUARD_CONFLUENCE_BASE_URL,
   STALE_ADR_AGE_DAYS,
   RECENT_INCIDENT_AGE_DAYS,
+  UPSTREAM_REQUEST_TIMEOUT_MS,
 } from '../config/constants';
 import {
   requireValidIssueKey,
   requireValidProjectKey,
   sanitizeUntrustedText,
+  validateAccountId,
+  normalizeHttpsBaseUrl,
+  toSafeHttpsUrl,
 } from '../utils/inputValidation';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -45,7 +49,6 @@ interface JiraLinkedIssueResponse {
     summary: string;
     status: JiraStatusResponse;
     assignee?: JiraUserResponse | null;
-    reporter?: JiraUserResponse | null;
     components?: Array<{ name: string }>;
     created?: string;
     updated?: string;
@@ -69,7 +72,6 @@ interface JiraIssueResponse {
     summary: string;
     status: JiraStatusResponse;
     assignee?: JiraUserResponse | null;
-    reporter?: JiraUserResponse | null;
     components?: Array<{ name: string }>;
     created?: string;
     updated?: string;
@@ -120,22 +122,25 @@ interface ConfluenceSearchResponse {
 /* URL helpers                                                              */
 /* ======================================================================== */
 
-function stripTrailingSlash(value: string): string {
-  return value.replace(/\/+$/, '');
-}
-
 function jiraIssueUrl(issueKey: string): string {
-  const base = stripTrailingSlash(SHIPGUARD_JIRA_BASE_URL);
-  return base ? `${base}/browse/${issueKey}` : '';
+  const base = normalizeHttpsBaseUrl(SHIPGUARD_JIRA_BASE_URL);
+  if (!base) {
+    return '';
+  }
+  return `${base}/browse/${encodeURIComponent(issueKey)}`;
 }
 
 function confluencePageUrl(spaceKey: string, pageId: string): string {
-  const base = stripTrailingSlash(SHIPGUARD_CONFLUENCE_BASE_URL);
+  const base = normalizeHttpsBaseUrl(SHIPGUARD_CONFLUENCE_BASE_URL);
   if (!base) {
     return '';
   }
   const wikiRoot = base.endsWith('/wiki') ? base : `${base}/wiki`;
-  return `${wikiRoot}/spaces/${encodeURIComponent(spaceKey)}/pages/${pageId}`;
+  return `${wikiRoot}/spaces/${encodeURIComponent(spaceKey)}/pages/${encodeURIComponent(pageId)}`;
+}
+
+function escapeQueryLiteral(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 /* ======================================================================== */
@@ -163,14 +168,17 @@ function mapJiraIssue(
   fallbackCreated: string,
   fallbackUpdated: string
 ): JiraIssue {
+  const assigneeId = response.fields.assignee?.accountId;
+  const validAssignee = assigneeId ? validateAccountId(assigneeId) : null;
+
   return {
     key: response.key,
     id: response.id,
     summary: sanitizeUntrustedText(response.fields.summary) as SanitizedText,
-    status: response.fields.status.name,
+    status: sanitizeUntrustedText(response.fields.status.name) as SanitizedText,
     statusCategory: mapStatusCategory(response.fields.status.statusCategory.key),
-    assigneeAccountId: response.fields.assignee?.accountId,
-    reporterAccountId: response.fields.reporter?.accountId,
+    assigneeAccountId:
+      validAssignee?.valid && validAssignee.value ? validAssignee.value : undefined,
     components: (response.fields.components ?? []).map(
       (c) => sanitizeUntrustedText(c.name) as SanitizedText
     ),
@@ -199,16 +207,30 @@ function mapConfluencePage(
     linkedIssueKeys.push(matchedIssueKey);
   }
 
-  const spaceKey = response.space.key;
-  const base = stripTrailingSlash(response._links.base ?? '');
-  const webui = response._links.webui ?? '';
-  const url = base && webui ? `${base}${webui}` : confluencePageUrl(spaceKey, response.id);
+  const spaceKey = sanitizeUntrustedText(response.space.key) as SanitizedText;
+  const rawBase = response._links?.base ?? '';
+  const webui = response._links?.webui ?? '';
+  let url = '';
+  if (
+    typeof rawBase === 'string' &&
+    typeof webui === 'string' &&
+    webui.startsWith('/') &&
+    !webui.startsWith('//')
+  ) {
+    const base = normalizeHttpsBaseUrl(rawBase);
+    if (base) {
+      url = toSafeHttpsUrl(`${base}${webui}`);
+    }
+  }
+  if (!url) {
+    url = confluencePageUrl(spaceKey, response.id);
+  }
 
   return {
     pageId: response.id,
     title: sanitizeUntrustedText(response.title) as SanitizedText,
     spaceKey,
-    contentType: response.type,
+    contentType: response.type === 'blogpost' ? 'blogpost' : 'page',
     url,
     created: response.history.createdDate,
     lastModified: response.history.lastUpdated.when,
@@ -253,7 +275,6 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
     status: 'In Progress',
     statusCategory: 'In Progress',
     assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
-    reporterAccountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
     components: ['checkout-core'],
     created: targetCreated,
     updated: '2026-11-15T14:30:00.000Z',
@@ -271,7 +292,6 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
         status: 'In Progress',
         statusCategory: 'In Progress',
         assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
-        reporterAccountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
         components: ['checkout-core'],
         created: '2026-10-20T08:00:00.000Z',
         updated: '2026-10-25T10:00:00.000Z',
@@ -427,11 +447,15 @@ async function fetchLiveConfluencePages(
   issueKey: string
 ): Promise<ConfluencePage[]> {
   try {
-    const cql = `text ~ "${issueKey.replace(/"/g, '\\"')}"`;
+    const cql = `text ~ "${escapeQueryLiteral(issueKey)}"`;
     const response = await API.asApp().requestConfluence(
-      route`/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=20`
+      route`/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=20`,
+      { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
     );
     if (!response.ok) {
+      console.warn(
+        `ShipGuard: Confluence ADR lookup returned HTTP ${response.status}; continuing without Confluence context`
+      );
       return [];
     }
     const json = (await response.json()) as ConfluenceSearchResponse;
@@ -440,6 +464,9 @@ async function fetchLiveConfluencePages(
     );
   } catch {
     // Graceful degradation: Confluence unavailable should not block the Jira gate.
+    console.warn(
+      'ShipGuard: Confluence ADR lookup failed; continuing without Confluence context'
+    );
     return [];
   }
 }
@@ -450,9 +477,13 @@ async function fetchLiveIncidents(
   try {
     const jql = 'labels = "shipguard-incident" ORDER BY created DESC';
     const response = await API.asApp().requestJira(
-      route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=summary,status,labels,created,components&maxResults=50`
+      route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=summary,status,labels,created,components&maxResults=50`,
+      { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
     );
     if (!response.ok) {
+      console.warn(
+        `ShipGuard: incident search returned HTTP ${response.status}; continuing without incident context`
+      );
       return [];
     }
     const json = (await response.json()) as JiraSearchResponse;
@@ -490,7 +521,7 @@ async function fetchLiveIncidents(
         key: raw.key,
         summary: sanitizeUntrustedText(raw.fields.summary) as SanitizedText,
         severity,
-        status: raw.fields.status.name,
+        status: sanitizeUntrustedText(raw.fields.status.name) as SanitizedText,
         component: sanitizeUntrustedText(component) as SanitizedText,
         created,
         url: jiraIssueUrl(raw.key),
@@ -508,6 +539,9 @@ async function fetchLiveIncidents(
     }
     return incidents;
   } catch {
+    console.warn(
+      'ShipGuard: incident search failed; continuing without incident context'
+    );
     return [];
   }
 }
@@ -519,17 +553,24 @@ async function fetchLiveComponentOwners(
   try {
     const safeProjectKey = requireValidProjectKey(projectKey);
     const response = await API.asApp().requestJira(
-      route`/rest/api/3/project/${safeProjectKey}/components`
+      route`/rest/api/3/project/${safeProjectKey}/components`,
+      { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
     );
     if (!response.ok) {
+      console.warn(
+        `ShipGuard: component owner lookup returned HTTP ${response.status}; continuing without owner context`
+      );
       return [];
     }
     const components = (await response.json()) as JiraComponentResponse[];
     const targetComponents = new Set(targetIssue.components);
-    const relevant =
-      targetComponents.size > 0
-        ? (components ?? []).filter((c) => targetComponents.has(c.name))
-        : components ?? [];
+    if (targetComponents.size === 0) {
+      // No components on the target issue means no component owner can sign off.
+      return [];
+    }
+    const relevant = (components ?? []).filter((c) =>
+      targetComponents.has(sanitizeUntrustedText(c.name) as SanitizedText)
+    );
 
     const ownerMap = new Map<string, ComponentOwner>();
     for (const component of relevant) {
@@ -537,23 +578,34 @@ async function fetchLiveComponentOwners(
       if (!accountId) {
         continue;
       }
-      const existing = ownerMap.get(accountId);
+      const validation = validateAccountId(accountId);
+      if (!validation.valid || !validation.value) {
+        continue;
+      }
+      const safeAccountId = validation.value;
+      const safeComponentName = sanitizeUntrustedText(
+        component.name
+      ) as SanitizedText;
+      const existing = ownerMap.get(safeAccountId);
       const displayName =
-        component.lead?.displayName ?? existing?.displayName ?? accountId;
+        component.lead?.displayName ?? existing?.displayName ?? safeAccountId;
       if (existing) {
-        if (!existing.components.includes(component.name)) {
-          existing.components.push(component.name);
+        if (!existing.components.includes(safeComponentName)) {
+          existing.components.push(safeComponentName);
         }
       } else {
-        ownerMap.set(accountId, {
-          accountId,
+        ownerMap.set(safeAccountId, {
+          accountId: safeAccountId,
           displayName: sanitizeUntrustedText(displayName) as SanitizedText,
-          components: [component.name],
+          components: [safeComponentName],
         });
       }
     }
     return Array.from(ownerMap.values());
   } catch {
+    console.warn(
+      'ShipGuard: component owner lookup failed; continuing without owner context'
+    );
     return [];
   }
 }
@@ -564,7 +616,8 @@ async function buildLiveGraphContext(
   const validatedKey = requireValidIssueKey(issueKey);
 
   const targetResponse = await API.asApp().requestJira(
-    route`/rest/api/3/issue/${validatedKey}?fields=summary,status,assignee,reporter,components,created,updated,project,issuelinks,labels`
+    route`/rest/api/3/issue/${validatedKey}?fields=summary,status,assignee,components,created,updated,project,issuelinks,labels`,
+    { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
   );
   if (!targetResponse.ok) {
     throw new Error(`Jira issue lookup failed with HTTP ${targetResponse.status}`);

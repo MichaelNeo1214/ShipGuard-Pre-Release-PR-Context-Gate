@@ -14,6 +14,8 @@ import {
   validateAccountId,
   sanitizeUntrustedText,
 } from '../utils/inputValidation';
+import { logAudit } from '../utils/auditLog';
+import { UPSTREAM_REQUEST_TIMEOUT_MS } from '../config/constants';
 
 /* ======================================================================== */
 /* Atlassian Document Format (ADF) nodes                                    */
@@ -88,6 +90,7 @@ function buildGateAuditDocument(analysis: GateAnalysisResult): AdfDocument {
     adfParagraph(`Issue: ${analysis.issueKey}`),
     adfParagraph(`Ship Confidence Score: ${analysis.score} / 100`),
     adfParagraph(`Risk Tier: ${analysis.tier}`),
+    adfParagraph(`Data Source: ${analysis.source}`),
     adfParagraph(`Generated: ${analysis.generatedAt}`),
     adfHeading('Risk Signals', 3),
   ];
@@ -140,6 +143,31 @@ function ensureOk(
   }
 }
 
+async function runAuditedAction<T>(
+  action: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  try {
+    const result = await fn();
+    logAudit({
+      surface: 'rovo',
+      action,
+      outcome: 'success',
+      statusCode: 200,
+    });
+    return result;
+  } catch (err) {
+    logAudit({
+      surface: 'rovo',
+      action,
+      outcome: 'failure',
+      statusCode: 500,
+      errorCategory: 'action_failed',
+    });
+    throw err;
+  }
+}
+
 /* ======================================================================== */
 /* Jira project issue type lookup                                           */
 /* ======================================================================== */
@@ -147,7 +175,8 @@ function ensureOk(
 interface JiraProjectIssueType {
   id: string;
   name: string;
-  subtask: boolean;
+  subtask?: boolean;
+  hierarchyLevel?: number;
 }
 
 interface JiraProjectResponse {
@@ -164,11 +193,15 @@ interface JiraProjectResponse {
 async function resolveSubtaskIssueTypeId(projectKey: string): Promise<string> {
   const safeProjectKey = requireValidProjectKey(projectKey);
   const response = await API.asApp().requestJira(
-    route`/rest/api/3/project/${safeProjectKey}`
+    route`/rest/api/3/project/${safeProjectKey}`,
+    { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
   );
   ensureOk(response, 'Project issue type lookup');
   const project = (await response.json()) as JiraProjectResponse;
-  const subtaskType = project.issueTypes.find((it) => it.subtask);
+  const issueTypes = project.issueTypes ?? [];
+  const subtaskType = issueTypes.find(
+    (it) => it.subtask === true || it.hierarchyLevel === -1
+  );
 
   if (!subtaskType) {
     throw new Error(
@@ -186,10 +219,12 @@ async function resolveSubtaskIssueTypeId(projectKey: string): Promise<string> {
 export async function analyzeReleaseReadiness(input: {
   issueKey: string;
 }): Promise<AnalyzeReleaseReadinessOutput> {
-  const key = requireValidIssueKey(input.issueKey);
-  const context = await getTeamworkGraphContext(key);
-  const analysis = scoreRisk(context);
-  return { analysis };
+  return runAuditedAction('analyzeReleaseReadiness', async () => {
+    const key = requireValidIssueKey(input.issueKey);
+    const context = await getTeamworkGraphContext(key);
+    const analysis = scoreRisk(context);
+    return { analysis };
+  });
 }
 
 /* ======================================================================== */
@@ -199,28 +234,31 @@ export async function analyzeReleaseReadiness(input: {
 export async function postGateReportToJira(input: {
   issueKey: string;
 }): Promise<PostGateReportToJiraOutput> {
-  const key = requireValidIssueKey(input.issueKey);
-  const context = await getTeamworkGraphContext(key);
-  const analysis = scoreRisk(context);
-  const adfBody = buildGateAuditDocument(analysis);
+  return runAuditedAction('postGateReportToJira', async () => {
+    const key = requireValidIssueKey(input.issueKey);
+    const context = await getTeamworkGraphContext(key);
+    const analysis = scoreRisk(context);
+    const adfBody = buildGateAuditDocument(analysis);
 
-  const response = await API.asApp().requestJira(
-    route`/rest/api/3/issue/${analysis.issueKey}/comment`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ body: adfBody }),
+    const response = await API.asApp().requestJira(
+      route`/rest/api/3/issue/${key}/comment`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ body: adfBody }),
+        signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS),
+      }
+    );
+    ensureOk(response, 'Audit report comment');
+
+    const json = (await response.json()) as { id: string };
+    if (!json.id) {
+      throw new Error('Audit report comment response missing id');
     }
-  );
-  ensureOk(response, 'Audit report comment');
-
-  const json = (await response.json()) as { id: string };
-  if (!json.id) {
-    throw new Error('Audit report comment response missing id');
-  }
-  return { commentId: json.id, success: true };
+    return { commentId: json.id, success: true };
+  });
 }
 
 /* ======================================================================== */
@@ -232,78 +270,97 @@ export async function createMitigationSubtask(input: {
   summary: string;
   ownerAccountId?: string;
 }): Promise<CreateMitigationSubtaskOutput> {
-  const parentKey = requireValidIssueKey(input.parentIssueKey);
+  return runAuditedAction('createMitigationSubtask', async () => {
+    const parentKey = requireValidIssueKey(input.parentIssueKey);
 
-  const summaryResult = validateSummary(input.summary);
-  if (!summaryResult.valid || !summaryResult.value) {
-    throw new Error(summaryResult.error ?? 'Invalid summary');
-  }
-  const sanitizedSummary = summaryResult.value;
-
-  let validatedOwnerId: string | undefined;
-  if (input.ownerAccountId) {
-    const ownerResult = validateAccountId(input.ownerAccountId);
-    if (!ownerResult.valid || !ownerResult.value) {
-      throw new Error(ownerResult.error ?? 'Invalid owner account ID');
+    const summaryResult = validateSummary(input.summary);
+    if (!summaryResult.valid || !summaryResult.value) {
+      throw new Error(summaryResult.error ?? 'Invalid summary');
     }
-    validatedOwnerId = ownerResult.value;
-  }
+    const sanitizedSummary = summaryResult.value;
 
-  const parentResponse = await API.asApp().requestJira(
-    route`/rest/api/3/issue/${parentKey}?fields=id,key,project`
-  );
-  ensureOk(parentResponse, 'Parent issue lookup');
-  const parentJson = (await parentResponse.json()) as {
-    id?: string;
-    key?: string;
-    project?: { key?: string; id?: string };
-  };
+    let validatedOwnerId: string | undefined;
+    if (input.ownerAccountId) {
+      const ownerResult = validateAccountId(input.ownerAccountId);
+      if (!ownerResult.valid || !ownerResult.value) {
+        throw new Error(ownerResult.error ?? 'Invalid owner account ID');
+      }
+      validatedOwnerId = ownerResult.value;
+    } else {
+      // Owner omitted: safely pick the primary component owner when one exists.
+      // Any lookup or validation failure leaves the subtask unassigned.
+      try {
+        const graphContext = await getTeamworkGraphContext(parentKey);
+        const primaryOwner = graphContext.componentOwners[0]?.accountId;
+        if (primaryOwner) {
+          const ownerResult = validateAccountId(primaryOwner);
+          if (ownerResult.valid && ownerResult.value) {
+            validatedOwnerId = ownerResult.value;
+          }
+        }
+      } catch {
+        validatedOwnerId = undefined;
+      }
+    }
 
-  if (!parentJson.id || !parentJson.key || !parentJson.project?.key) {
-    throw new Error('Parent issue is missing required fields');
-  }
+    const parentResponse = await API.asApp().requestJira(
+      route`/rest/api/3/issue/${parentKey}?fields=id,key,project`,
+      { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
+    );
+    ensureOk(parentResponse, 'Parent issue lookup');
+    const parentJson = (await parentResponse.json()) as {
+      id?: string;
+      key?: string;
+      project?: { key?: string; id?: string };
+    };
 
-  const projectKey = requireValidProjectKey(parentJson.project.key);
-  const subtaskTypeId = await resolveSubtaskIssueTypeId(projectKey);
+    if (!parentJson.id || !parentJson.key || !parentJson.project?.key) {
+      throw new Error('Parent issue is missing required fields');
+    }
 
-  const fields: Record<string, unknown> = {
-    project: { key: projectKey },
-    summary: sanitizedSummary,
-    issuetype: { id: subtaskTypeId },
-    parent: { id: parentJson.id },
-    description: {
-      type: 'doc',
-      version: 1,
-      content: [
-        adfParagraph(
-          'Auto-created by ShipGuard mitigation gate. Resolve this subtask before shipping.'
-        ),
-      ],
-    },
-  };
+    const projectKey = requireValidProjectKey(parentJson.project.key);
+    const subtaskTypeId = await resolveSubtaskIssueTypeId(projectKey);
 
-  if (validatedOwnerId) {
-    fields['assignee'] = { accountId: validatedOwnerId };
-  }
-
-  const createResponse = await API.asApp().requestJira(
-    route`/rest/api/3/issue`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
+    const fields: Record<string, unknown> = {
+      project: { key: projectKey },
+      summary: sanitizedSummary,
+      issuetype: { id: subtaskTypeId },
+      parent: { id: parentJson.id },
+      description: {
+        type: 'doc',
+        version: 1,
+        content: [
+          adfParagraph(
+            'Auto-created by ShipGuard mitigation gate. Resolve this subtask before shipping.'
+          ),
+        ],
       },
-      body: JSON.stringify({ fields }),
-    }
-  );
-  ensureOk(createResponse, 'Mitigation subtask creation');
+    };
 
-  const createJson = (await createResponse.json()) as {
-    id: string;
-    key: string;
-  };
-  if (!createJson.key) {
-    throw new Error('Mitigation subtask response missing key');
-  }
-  return { subtaskKey: createJson.key, success: true };
+    if (validatedOwnerId) {
+      fields['assignee'] = { accountId: validatedOwnerId };
+    }
+
+    const createResponse = await API.asApp().requestJira(
+      route`/rest/api/3/issue`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ fields }),
+        signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS),
+      }
+    );
+    ensureOk(createResponse, 'Mitigation subtask creation');
+
+    const createJson = (await createResponse.json()) as {
+      id: string;
+      key: string;
+    };
+    if (!createJson.key) {
+      throw new Error('Mitigation subtask response missing key');
+    }
+    return { subtaskKey: createJson.key, success: true };
+  });
 }

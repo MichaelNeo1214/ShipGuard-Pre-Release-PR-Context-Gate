@@ -247,6 +247,7 @@ export function scoreRisk(context: TeamworkGraphContext): GateAnalysisResult {
       incidents: context.recentIncidents,
       owners: context.componentOwners,
     },
+    source: context.source,
     generatedAt: new Date().toISOString(),
   };
 

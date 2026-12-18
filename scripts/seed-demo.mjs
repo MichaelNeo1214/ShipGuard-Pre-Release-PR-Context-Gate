@@ -11,7 +11,40 @@
  *   --switch-live       - Print the commands to switch ShipGuard to live mode
  */
 
-const BASE_URL = (process.env.ATLASSIAN_SITE || '').replace(/\/+$/, '');
+function normalizeSiteUrl(raw) {
+  try {
+    const url = new URL(raw);
+    if (
+      url.protocol !== 'https:' ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) {
+      return '';
+    }
+    const host = url.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.endsWith('.local') ||
+      host.endsWith('.localhost') ||
+      host === '169.254.169.254' ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host)
+    ) {
+      return '';
+    }
+    return url.origin;
+  } catch {
+    return '';
+  }
+}
+
+const BASE_URL = normalizeSiteUrl((process.env.ATLASSIAN_SITE || '').trim());
 const EMAIL = process.env.ATLASSIAN_EMAIL || '';
 const API_TOKEN = process.env.ATLASSIAN_API_TOKEN || '';
 
@@ -22,6 +55,11 @@ if (!BASE_URL || !EMAIL || !API_TOKEN) {
   process.exit(1);
 }
 
+if (!BASE_URL) {
+  console.error('ATLASSIAN_SITE must be a public HTTPS URL (https://<subdomain>.atlassian.net)');
+  process.exit(1);
+}
+
 const BASIC_AUTH = Buffer.from(`${EMAIL}:${API_TOKEN}`).toString('base64');
 
 const SPACE_KEY = 'ARCH';
@@ -29,8 +67,15 @@ const PROJECT_KEY = 'PROJ';
 const ADR_TITLE = 'ADR-014: Checkout Service Tokenization';
 const COMPONENT_NAME = 'checkout-core';
 
+function escapeQueryLiteral(value) {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
 async function fetchAtlassian(path, options = {}) {
-  const url = path.startsWith('http') ? path : `${BASE_URL}${path}`;
+  if (typeof path !== 'string' || !path.startsWith('/')) {
+    throw new Error('Invalid API path');
+  }
+  const url = `${BASE_URL}${path}`;
   const response = await fetch(url, {
     ...options,
     headers: {
@@ -101,7 +146,7 @@ async function ensureConfluenceSpace() {
 /* ======================================================================== */
 
 async function ensureConfluenceAdr() {
-  const cql = `space = "${SPACE_KEY}" AND title = "${ADR_TITLE.replace(/"/g, '\\"')}"`;
+  const cql = `space = "${SPACE_KEY}" AND title = "${escapeQueryLiteral(ADR_TITLE)}"`;
   try {
     const search = await fetchAtlassian(
       `/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=1`
@@ -111,8 +156,11 @@ async function ensureConfluenceAdr() {
       console.log(`Confluence ADR page already exists (id: ${page.id})`);
       return page;
     }
-  } catch {
-    // Search may return no results for a brand-new space; create the page below.
+  } catch (err) {
+    // Only a missing search resource should fall through to page creation.
+    if (err?.status !== 404) {
+      throw err;
+    }
   }
 
   const body = `
@@ -212,7 +260,9 @@ async function ensureComponent(project, accountId) {
 }
 
 function pickIssueType(project, preferredNames) {
-  const issueTypes = (project.issueTypes || []).filter((it) => !it.subtask);
+  const issueTypes = (project.issueTypes || []).filter(
+    (it) => it.subtask !== true && it.hierarchyLevel !== -1
+  );
   for (const name of preferredNames) {
     const found = issueTypes.find((it) => it.name === name);
     if (found) {
@@ -230,7 +280,7 @@ function pickIssueType(project, preferredNames) {
 /* ======================================================================== */
 
 async function findIssueBySummary(summary) {
-  const jql = `project = ${PROJECT_KEY} AND summary ~ "${summary.replace(/"/g, '\\"')}"`;
+  const jql = `project = ${PROJECT_KEY} AND summary ~ "${escapeQueryLiteral(summary)}"`;
   const data = await fetchAtlassian(
     `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=summary&maxResults=10`
   );
@@ -314,7 +364,7 @@ async function main() {
   if (!myself?.accountId) {
     throw new Error('Could not resolve the Atlassian account ID via /myself');
   }
-  console.log(`Authenticated as ${myself.displayName || 'Atlassian user'}`);
+  console.log('Authenticated Atlassian user');
 
   const space = await ensureConfluenceSpace();
   const adrPage = await ensureConfluenceAdr();

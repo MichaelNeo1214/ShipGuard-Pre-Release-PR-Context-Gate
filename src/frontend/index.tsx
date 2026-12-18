@@ -22,6 +22,7 @@ import type {
   GetMcpConfigSnippetOutput,
   IncidentTicket,
   MitigationStep,
+  PostGateReportToJiraOutput,
   RiskTier,
   SignalScore,
 } from '../types/shipguard';
@@ -34,12 +35,28 @@ const getTierAppearance = (tier: RiskTier): LozengeAppearance => {
   return 'removed';
 };
 
-const getErrorMessage = (err: unknown, fallback: string): string =>
-  err instanceof Error && err.message ? err.message : fallback;
+const getErrorMessage = (err: unknown, fallback: string): string => {
+  const message = err instanceof Error && err.message ? err.message : '';
+  return message ? message.slice(0, 300) : fallback;
+};
 
 const formatTimestamp = (value: string): string => {
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+};
+
+const isSafeHttpsUrl = (value: string): boolean => {
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      parsed.protocol === 'https:' &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
 };
 
 /**
@@ -51,11 +68,6 @@ function unwrapResponse<T>(response: T | { body: T; metadata?: unknown }): T {
     return (response as { body: T }).body;
   }
   return response as T;
-}
-
-interface PostReportResponse {
-  commentId?: string;
-  success?: boolean;
 }
 
 const App = (): React.ReactElement => {
@@ -120,16 +132,9 @@ const App = (): React.ReactElement => {
     setError(null);
     setStatusMessage(null);
     try {
-      const ownerAccountId = analysis.evidence.owners[0]?.accountId;
-      const payload: { parentIssueKey: string; ownerAccountId?: string } = {
-        parentIssueKey: issueKey,
-      };
-      if (ownerAccountId) {
-        payload.ownerAccountId = ownerAccountId;
-      }
       const response = await invoke<ExecuteMitigationOutput>(
         'executeMitigation',
-        payload
+        { parentIssueKey: issueKey }
       );
       const data = unwrapResponse(response);
       if (data?.subtaskKey) {
@@ -152,9 +157,10 @@ const App = (): React.ReactElement => {
     setError(null);
     setStatusMessage(null);
     try {
-      const response = await invoke<PostReportResponse>('postReportToJira', {
-        issueKey,
-      });
+      const response = await invoke<PostGateReportToJiraOutput>(
+        'postReportToJira',
+        { issueKey }
+      );
       const data = unwrapResponse(response);
       setStatusMessage(
         data?.commentId
@@ -204,7 +210,7 @@ const App = (): React.ReactElement => {
         <Inline space="space.100" alignBlock="center">
           <Spinner size="medium" />
           <Text>
-            Analyzing Teamwork Graph context for {issueKey || 'this issue'}...
+            Analyzing cross-product context for {issueKey || 'this issue'}...
           </Text>
         </Inline>
       </Box>
@@ -253,8 +259,12 @@ const App = (): React.ReactElement => {
             {analysis.issueKey})
           </Text>
           <Text>
-            Evaluated: {formatTimestamp(analysis.generatedAt)}
+            <Text as="strong">Data source:</Text>{' '}
+            {analysis.source === 'mock'
+              ? 'Mock demo data (not live tenant state)'
+              : 'Live Jira/Confluence data'}
           </Text>
+          <Text>Evaluated: {formatTimestamp(analysis.generatedAt)}</Text>
         </Stack>
       </Box>
 
@@ -311,8 +321,12 @@ const App = (): React.ReactElement => {
               .map((blocker: BlockingIssue) => (
                 <Text key={`${blocker.direction}-${blocker.issue.key}`}>
                   Blocker ({blocker.direction}):{' '}
-                  <Link href={blocker.issue.url}>{blocker.issue.key}</Link> —{' '}
-                  {blocker.issue.summary} [{blocker.issue.status}]
+                  {isSafeHttpsUrl(blocker.issue.url) ? (
+                    <Link href={blocker.issue.url}>{blocker.issue.key}</Link>
+                  ) : (
+                    blocker.issue.key
+                  )}{' '}
+                  — {blocker.issue.summary} [{blocker.issue.status}]
                 </Text>
               ))
           )}
@@ -323,8 +337,12 @@ const App = (): React.ReactElement => {
             analysis.evidence.staleAdrs.map((drift: ContextDriftSignal) => (
               <Text key={drift.page.pageId}>
                 Stale ADR:{' '}
-                <Link href={drift.page.url}>{drift.page.title}</Link> (page ID{' '}
-                {drift.page.pageId}, drift {drift.driftDays} days)
+                {isSafeHttpsUrl(drift.page.url) ? (
+                  <Link href={drift.page.url}>{drift.page.title}</Link>
+                ) : (
+                  drift.page.title
+                )}{' '}
+                (page ID {drift.page.pageId}, drift {drift.driftDays} days)
               </Text>
             ))
           )}
@@ -335,8 +353,12 @@ const App = (): React.ReactElement => {
             analysis.evidence.incidents.map((incident: IncidentTicket) => (
               <Text key={incident.key}>
                 Incident {incident.severity}:{' '}
-                <Link href={incident.url}>{incident.key}</Link> —{' '}
-                {incident.summary} [{incident.component}]
+                {isSafeHttpsUrl(incident.url) ? (
+                  <Link href={incident.url}>{incident.key}</Link>
+                ) : (
+                  incident.key
+                )}{' '}
+                — {incident.summary} [{incident.component}]
               </Text>
             ))
           )}
