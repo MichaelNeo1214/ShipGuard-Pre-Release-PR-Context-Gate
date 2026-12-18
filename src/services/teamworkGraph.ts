@@ -8,6 +8,7 @@ import {
   BlockingIssue,
   ContextDriftSignal,
   SanitizedText,
+  WorkspaceEntity,
 } from '../types/shipguard';
 import {
   SHIPGUARD_USE_MOCK_GRAPH,
@@ -263,73 +264,273 @@ function computeDrift(
 /* Mock graph adapter (deterministic, aligned with scripts/seed-demo.mjs)   */
 /* ======================================================================== */
 
-function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
-  const validatedKey = requireValidIssueKey(issueKey);
-  const targetCreated = '2026-11-01T09:00:00.000Z';
-  const targetIssue: JiraIssue = {
-    key: validatedKey,
+/**
+ * Mock workspace fixture (deterministic).
+ *
+ * Counts toward the 15–20 linked demo entities requirement:
+ * - 9 Jira issues: PROJ-101 (target), PROJ-100 (upstream blocker), PROJ-102
+ *   (downstream), PROJ-99 (P1 incident), PROJ-104 (Done blocker),
+ *   PROJ-105 (P2 different component), PROJ-106 (P3 same component),
+ *   PROJ-107 (link-only), PROJ-108 (link-only).
+ * - 8 Confluence pages: ARCH 123456789 (stale ADR-014), 123456790 (runbook),
+ *   123456791 (fresh ADR-015), 123456792 (incident postmortem),
+ *   123456793 (release checklist), 123456794 (auth ADR), 123456795
+ *   (API contract), 123456796 (on-call guide).
+ * - 3 component owners/users: Sarah Chen, Daniel Park, Aisha Rahman.
+ *
+ * Only PROJ-100, ADR-014, and PROJ-99 contribute deductions for PROJ-101, so
+ * the scripted demo remains 100 - 35 - 20 - 25 = 20 / BLOCKED.
+ */
+const MOCK_JIRA_ISSUES: Record<string, JiraIssue> = {
+  'PROJ-101': {
+    key: 'PROJ-101',
     id: '10001',
-    summary: sanitizeUntrustedText(
-      'Ship Checkout Service v2.4 to Production'
-    ) as SanitizedText,
+    summary: sanitizeUntrustedText('Ship Checkout Service v2.4 to Production') as SanitizedText,
     status: 'In Progress',
     statusCategory: 'In Progress',
     assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
     components: ['checkout-core'],
-    created: targetCreated,
+    created: '2026-11-01T09:00:00.000Z',
     updated: '2026-11-15T14:30:00.000Z',
-    url: jiraIssueUrl(validatedKey),
-  };
+    url: jiraIssueUrl('PROJ-101'),
+  },
+  'PROJ-100': {
+    key: 'PROJ-100',
+    id: '10002',
+    summary: sanitizeUntrustedText('Migrate Auth Token Signing Key') as SanitizedText,
+    status: 'In Progress',
+    statusCategory: 'In Progress',
+    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
+    components: ['checkout-core'],
+    created: '2026-10-20T08:00:00.000Z',
+    updated: '2026-10-25T10:00:00.000Z',
+    url: jiraIssueUrl('PROJ-100'),
+  },
+  'PROJ-102': {
+    key: 'PROJ-102',
+    id: '10003',
+    summary: sanitizeUntrustedText('Update Merchant Dashboard for v2.4 Release') as SanitizedText,
+    status: 'To Do',
+    statusCategory: 'To Do',
+    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d5e',
+    components: ['merchant-ui'],
+    created: '2026-10-28T10:00:00.000Z',
+    updated: '2026-10-30T10:00:00.000Z',
+    url: jiraIssueUrl('PROJ-102'),
+  },
+  'PROJ-99': {
+    key: 'PROJ-99',
+    id: '10004',
+    summary: sanitizeUntrustedText('P1 Checkout Latency & Timeout Incident') as SanitizedText,
+    status: 'Open',
+    statusCategory: 'In Progress',
+    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
+    components: ['checkout-core'],
+    created: '2026-11-10T08:00:00.000Z',
+    updated: '2026-11-12T09:00:00.000Z',
+    url: jiraIssueUrl('PROJ-99'),
+  },
+  'PROJ-104': {
+    key: 'PROJ-104',
+    id: '10005',
+    summary: sanitizeUntrustedText('Complete Legacy Payment Gateway Decommission') as SanitizedText,
+    status: 'Done',
+    statusCategory: 'Done',
+    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
+    components: ['checkout-core'],
+    created: '2026-10-10T08:00:00.000Z',
+    updated: '2026-10-28T17:00:00.000Z',
+    url: jiraIssueUrl('PROJ-104'),
+  },
+  'PROJ-105': {
+    key: 'PROJ-105',
+    id: '10006',
+    summary: sanitizeUntrustedText('P2 Merchant Dashboard Rendering Regression') as SanitizedText,
+    status: 'Open',
+    statusCategory: 'In Progress',
+    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d5e',
+    components: ['merchant-ui'],
+    created: '2026-11-12T10:00:00.000Z',
+    updated: '2026-11-14T11:00:00.000Z',
+    url: jiraIssueUrl('PROJ-105'),
+  },
+  'PROJ-106': {
+    key: 'PROJ-106',
+    id: '10007',
+    summary: sanitizeUntrustedText('P3 Checkout Logging Format Cleanup') as SanitizedText,
+    status: 'To Do',
+    statusCategory: 'To Do',
+    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
+    components: ['checkout-core'],
+    created: '2026-11-05T12:00:00.000Z',
+    updated: '2026-11-06T12:00:00.000Z',
+    url: jiraIssueUrl('PROJ-106'),
+  },
+  'PROJ-107': {
+    key: 'PROJ-107',
+    id: '10008',
+    summary: sanitizeUntrustedText('Link Release Notes for Checkout v2.4') as SanitizedText,
+    status: 'Done',
+    statusCategory: 'Done',
+    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d6a',
+    components: ['checkout-core'],
+    created: '2026-10-30T09:00:00.000Z',
+    updated: '2026-11-14T16:00:00.000Z',
+    url: jiraIssueUrl('PROJ-107'),
+  },
+  'PROJ-108': {
+    key: 'PROJ-108',
+    id: '10009',
+    summary: sanitizeUntrustedText('Review Auth Service Token Contract') as SanitizedText,
+    status: 'In Progress',
+    statusCategory: 'In Progress',
+    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
+    components: ['auth-service'],
+    created: '2026-10-22T08:00:00.000Z',
+    updated: '2026-10-27T08:00:00.000Z',
+    url: jiraIssueUrl('PROJ-108'),
+  },
+};
 
-  const blockers: BlockingIssue[] = [
+const MOCK_CONFLUENCE_PAGES: ConfluencePage[] = [
+  {
+    pageId: '123456789',
+    title: sanitizeUntrustedText('ADR-014: Checkout Service Tokenization') as SanitizedText,
+    spaceKey: 'ARCH',
+    contentType: 'page',
+    url: confluencePageUrl('ARCH', '123456789'),
+    created: '2026-09-01T00:00:00.000Z',
+    lastModified: '2026-09-15T00:00:00.000Z',
+    isAdr: true,
+    linkedIssueKeys: ['PROJ-101', 'PROJ-100', 'PROJ-108'],
+  },
+  {
+    pageId: '123456790',
+    title: sanitizeUntrustedText('Checkout Service Migration Runbook') as SanitizedText,
+    spaceKey: 'ARCH',
+    contentType: 'page',
+    url: confluencePageUrl('ARCH', '123456790'),
+    created: '2026-10-01T00:00:00.000Z',
+    lastModified: '2026-11-10T00:00:00.000Z',
+    isAdr: false,
+    linkedIssueKeys: ['PROJ-101', 'PROJ-100', 'PROJ-104'],
+  },
+  {
+    pageId: '123456791',
+    title: sanitizeUntrustedText('ADR-015: Checkout Observability Events') as SanitizedText,
+    spaceKey: 'ARCH',
+    contentType: 'page',
+    url: confluencePageUrl('ARCH', '123456791'),
+    created: '2026-10-15T00:00:00.000Z',
+    lastModified: '2026-10-28T00:00:00.000Z',
+    isAdr: true,
+    linkedIssueKeys: ['PROJ-101', 'PROJ-106', 'PROJ-107'],
+  },
+  {
+    pageId: '123456792',
+    title: sanitizeUntrustedText('Postmortem PROJ-99: Checkout Latency Incident') as SanitizedText,
+    spaceKey: 'ARCH',
+    contentType: 'page',
+    url: confluencePageUrl('ARCH', '123456792'),
+    created: '2026-11-11T00:00:00.000Z',
+    lastModified: '2026-11-13T00:00:00.000Z',
+    isAdr: false,
+    linkedIssueKeys: ['PROJ-101', 'PROJ-99'],
+  },
+  {
+    pageId: '123456793',
+    title: sanitizeUntrustedText('Checkout v2.4 Release Checklist PROJ-101') as SanitizedText,
+    spaceKey: 'ARCH',
+    contentType: 'page',
+    url: confluencePageUrl('ARCH', '123456793'),
+    created: '2026-10-25T00:00:00.000Z',
+    lastModified: '2026-11-12T00:00:00.000Z',
+    isAdr: false,
+    linkedIssueKeys: ['PROJ-101', 'PROJ-102', 'PROJ-107'],
+  },
+  {
+    pageId: '123456794',
+    title: sanitizeUntrustedText('ADR-009: Auth Token Rotation Policy PROJ-100') as SanitizedText,
+    spaceKey: 'ARCH',
+    contentType: 'page',
+    url: confluencePageUrl('ARCH', '123456794'),
+    created: '2026-08-01T00:00:00.000Z',
+    lastModified: '2026-08-20T00:00:00.000Z',
+    isAdr: true,
+    linkedIssueKeys: ['PROJ-100', 'PROJ-108'],
+  },
+  {
+    pageId: '123456795',
+    title: sanitizeUntrustedText('Checkout API Contract PROJ-102') as SanitizedText,
+    spaceKey: 'ARCH',
+    contentType: 'page',
+    url: confluencePageUrl('ARCH', '123456795'),
+    created: '2026-10-05T00:00:00.000Z',
+    lastModified: '2026-10-29T00:00:00.000Z',
+    isAdr: false,
+    linkedIssueKeys: ['PROJ-102', 'PROJ-107'],
+  },
+  {
+    pageId: '123456796',
+    title: sanitizeUntrustedText('On-Call Guide PROJ-99') as SanitizedText,
+    spaceKey: 'ARCH',
+    contentType: 'page',
+    url: confluencePageUrl('ARCH', '123456796'),
+    created: '2026-10-18T00:00:00.000Z',
+    lastModified: '2026-11-09T00:00:00.000Z',
+    isAdr: false,
+    linkedIssueKeys: ['PROJ-99', 'PROJ-106'],
+  },
+];
+
+const MOCK_COMPONENT_OWNERS: ComponentOwner[] = [
+  {
+    accountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
+    displayName: sanitizeUntrustedText('Sarah Chen') as SanitizedText,
+    components: ['checkout-core'],
+  },
+  {
+    accountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
+    displayName: sanitizeUntrustedText('Daniel Park') as SanitizedText,
+    components: ['auth-service'],
+  },
+  {
+    accountId: '5f1a2b3c4d5e6f7a8b9c0d5e',
+    displayName: sanitizeUntrustedText('Aisha Rahman') as SanitizedText,
+    components: ['merchant-ui'],
+  },
+];
+
+function mockIssue(key: string): JiraIssue {
+  const issue = MOCK_JIRA_ISSUES[key];
+  if (!issue) {
+    throw new Error(`Unknown mock Jira issue: ${key}`);
+  }
+  return issue;
+}
+
+function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
+  const validatedKey = requireValidIssueKey(issueKey);
+  const targetIssue = mockIssue(validatedKey);
+  const targetCreated = targetIssue.created;
+
+  const blockerEntries: BlockingIssue[] = [
     {
-      issue: {
-        key: 'PROJ-100',
-        id: '10002',
-        summary: sanitizeUntrustedText(
-          'Migrate Auth Token Signing Key'
-        ) as SanitizedText,
-        status: 'In Progress',
-        statusCategory: 'In Progress',
-        assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
-        components: ['checkout-core'],
-        created: '2026-10-20T08:00:00.000Z',
-        updated: '2026-10-25T10:00:00.000Z',
-        url: jiraIssueUrl('PROJ-100'),
-      },
+      issue: mockIssue('PROJ-100'),
+      relationship: 'blocks',
+      direction: 'upstream',
+    },
+    // Selesai (Done) — membuktikan UI menyaring blocker yang sudah selesai dari daftar aktif.
+    {
+      issue: mockIssue('PROJ-104'),
       relationship: 'blocks',
       direction: 'upstream',
     },
   ];
 
-  const linkedConfluencePages: ConfluencePage[] = [
-    {
-      pageId: '123456789',
-      title: sanitizeUntrustedText(
-        'ADR-014: Checkout Service Tokenization'
-      ) as SanitizedText,
-      spaceKey: 'ARCH',
-      contentType: 'page',
-      url: confluencePageUrl('ARCH', '123456789'),
-      created: '2026-09-01T00:00:00.000Z',
-      lastModified: '2026-09-15T00:00:00.000Z',
-      isAdr: true,
-      linkedIssueKeys: [validatedKey, 'PROJ-100'],
-    },
-    {
-      pageId: '123456790',
-      title: sanitizeUntrustedText(
-        'Checkout Service Migration Runbook'
-      ) as SanitizedText,
-      spaceKey: 'ARCH',
-      contentType: 'page',
-      url: confluencePageUrl('ARCH', '123456790'),
-      created: '2026-10-01T00:00:00.000Z',
-      lastModified: '2026-11-10T00:00:00.000Z',
-      isAdr: false,
-      linkedIssueKeys: [validatedKey],
-    },
-  ];
+  const linkedConfluencePages = MOCK_CONFLUENCE_PAGES.filter((page) =>
+    page.linkedIssueKeys.includes(validatedKey)
+  );
 
   const contextDrift: ContextDriftSignal[] = linkedConfluencePages.map((page) =>
     computeDrift(page, targetCreated)
@@ -338,32 +539,71 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
   const recentIncidents: IncidentTicket[] = [
     {
       key: 'PROJ-99',
-      summary: sanitizeUntrustedText(
-        'P1 Checkout Latency & Timeout Incident'
-      ) as SanitizedText,
+      summary: sanitizeUntrustedText('P1 Checkout Latency & Timeout Incident') as SanitizedText,
       severity: 'P1',
       status: 'Open',
       component: 'checkout-core',
       created: '2026-11-10T08:00:00.000Z',
       url: jiraIssueUrl('PROJ-99'),
     },
+    {
+      key: 'PROJ-105',
+      summary: sanitizeUntrustedText('P2 Merchant Dashboard Rendering Regression') as SanitizedText,
+      severity: 'P2',
+      status: 'Open',
+      component: 'merchant-ui',
+      created: '2026-11-12T10:00:00.000Z',
+      url: jiraIssueUrl('PROJ-105'),
+    },
+    {
+      key: 'PROJ-106',
+      summary: sanitizeUntrustedText('P3 Checkout Logging Format Cleanup') as SanitizedText,
+      severity: 'P3',
+      status: 'To Do',
+      component: 'checkout-core',
+      created: '2026-11-05T12:00:00.000Z',
+      url: jiraIssueUrl('PROJ-106'),
+    },
   ];
 
-  const componentOwners: ComponentOwner[] = [
-    {
-      accountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
-      displayName: sanitizeUntrustedText('Sarah Chen') as SanitizedText,
-      components: ['checkout-core'],
-    },
+  const componentOwners = MOCK_COMPONENT_OWNERS.filter((owner) =>
+    owner.components.some((component) => targetIssue.components.includes(component))
+  );
+
+  // Flat linked-entity list so the panel can show the whole demo graph without
+  // a heavyweight graph-rendering library.
+  const workspaceEntities: WorkspaceEntity[] = [
+    ...Object.values(MOCK_JIRA_ISSUES).map((issue) => ({
+      kind: 'jira_issue' as const,
+      ref: issue.key,
+      label: `Jira ${issue.key}`,
+      detail: `${issue.summary} [${issue.status}] — ${issue.components.join(', ') || 'no component'}`,
+      url: issue.url,
+    })),
+    ...MOCK_CONFLUENCE_PAGES.map((page) => ({
+      kind: 'confluence_page' as const,
+      ref: page.pageId,
+      label: `Confluence ${page.pageId}`,
+      detail: `${page.title} — links ${page.linkedIssueKeys.join(', ')}`,
+      url: page.url,
+    })),
+    ...MOCK_COMPONENT_OWNERS.map((owner) => ({
+      kind: 'component_owner' as const,
+      ref: owner.accountId,
+      label: owner.displayName,
+      detail: `Owner of ${owner.components.join(', ')}`,
+      url: '',
+    })),
   ];
 
   return {
     targetIssue,
-    blockers,
+    blockers: blockerEntries,
     linkedConfluencePages,
     contextDrift,
     recentIncidents,
     componentOwners,
+    workspaceEntities,
     queriedAt: new Date().toISOString(),
     source: 'mock',
   };

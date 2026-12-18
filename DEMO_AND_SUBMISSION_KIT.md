@@ -181,6 +181,7 @@ Replace `<...>` placeholders before sharing with judges. Never send real bearer 
    - Data source shows `Mock demo data (not live tenant state)` when mock mode is active.
    - Risk Signals list `ACTIVE_BLOCKER` (`PROJ-100`, `-35`), `STALE_ADR` (`ADR-014`, drift 47 days, `-20`), and `RECENT_COMPONENT_INCIDENT` (`PROJ-99`, P1, `-25`).
    - Recommended Mitigations cites the same entities.
+   - **Connected Context (20 entities)** lists linked Jira/Confluence/owner nodes from the mock workspace (`docs/mock-workspace-entities.md`).
    - Clicking **Show IDE MCP Config** displays JSON with placeholders and never a live secret.
 4. Optional write check on a disposable issue: click **Create Mitigation Subtask** and **Post Audit Report to Jira**; verify a subtask and ADF comment appear on the issue. Click **Re-Evaluate Gate** to refresh.
 
