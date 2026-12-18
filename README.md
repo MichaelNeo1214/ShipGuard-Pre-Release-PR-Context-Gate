@@ -213,6 +213,7 @@ Data flow for an analysis:
 │   ├── ux-wireframe-flow.md
 │   ├── mock-workspace-entities.md
 │   └── installation-and-judge-guide.md
+├── FINAL_SUBMISSION_CHECKLIST.md
 ├── scripts/
 │   ├── seed-demo.mjs
 │   ├── verify-mock-workspace.mjs
@@ -490,7 +491,7 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 
 | Gate | Result |
 |------|--------|
-| `npx tsc --noEmit` | exit `0` |
+| `npx tsc --noEmit` | exit `0` (re-run 2026-12-18) |
 | `npm run build` | exit `0` |
 | `node --check scripts/seed-demo.mjs` | exit `0` |
 | `node --check scripts/verify-mock-workspace.mjs` | exit `0` |
@@ -499,7 +500,7 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 | Offline mock workspace verification (`SHIPGUARD_USE_MOCK_GRAPH=true node scripts/verify-mock-workspace.mjs`) | exit `0`; 20 linked entities; `PROJ-101` remains `20/100` `BLOCKED` |
 | Offline edge-case suite (`SHIPGUARD_USE_MOCK_GRAPH=true SHIPGUARD_MCP_BEARER_TOKEN=<test-only-token> node scripts/verify-edge-cases.mjs`) | exit `0`; 19 checks covering MCP auth/protocol errors, notification, schema, prototype pollution, oversized body, resolver context mismatch, token redaction, risk clamping, validators, and text sanitization |
 | Offline manifest validation with `@forge/manifest` `validate(false, 'manifest.yml')` (same engine as `forge lint`) | `success: true`, `errors: []` |
-| Offline handler smoke on `dist/index.js` (265 checks, exit `0`): auth `401` cases (missing/wrong/short configured token/malformed Bearer/query token), initialize `200`, notifications `202`, `tools/list` 3 strict schemas, all 3 MCP tools (with offline stubbed Jira write), invalid args `-32602`, unknown method `-32601`, invalid envelope/parse `400`, multi-byte UTF-8 >100 KB `413`, deep nesting + prototype pollution strip, resolver context mismatch rejection, fallback, client owner ignored, ADF `Data Source: mock`, risk score boundaries/clamping, live adapter NaN-date and no-component owner checks, seeder HTTPS/loopback/private/credential guards, audit-log JSON/no-token/no-issue-key checks | all pass, exit `0` |
+| Offline handler smoke on `dist/index.js` (44 checks in the latest pass, exit `0`): auth `401` cases (missing/wrong/short configured token/missing configured token/malformed scheme/double space/trailing token/lowercase scheme/query-string token), case-insensitive header success, `initialize` `200`, notifications `202`, `tools/list` 3 strict schemas with `additionalProperties: false`, all 3 MCP tools (`PROJ-101` -> `20 / BLOCKED / mock`; blocking graph `PROJ-100` + ADR page `123456789` drift `47`; mitigation delegation with offline stubbed Jira write and auto owner), invalid args `-32602`, unknown tool/method generic errors without reflection, invalid envelope/parse `400` (`-32600`/`-32700`), multi-byte UTF-8 >100 KB `413`, 500-level nesting + prototype pollution strip, untrusted-text control/bidi/zero-width stripping, resolver context binding + mismatch rejection + client owner ignored, MCP snippet placeholder without token, risk score `100/80/55/50/45/20/0` and tier mapping, NaN-date context, seeder loopback/HTTP/credential URL rejection, audit-log JSON without token or issue key | all pass, exit `0` |
 | `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | Not run in the latest pass: the local Forge CLI has no stored login and `FORGE_EMAIL` / `FORGE_API_TOKEN` are not set. Run `forge login` (or export the two variables), then run the commands in section 9 and the smoke test in section 8. |
 | `ATLASSIAN_EMAIL` / `ATLASSIAN_API_TOKEN` | Not set in this environment. `SHIPGUARD_USE_MOCK_GRAPH=true` stays active for the scripted demo. |
 
