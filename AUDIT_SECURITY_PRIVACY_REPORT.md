@@ -159,7 +159,7 @@ Scan rules (matched values never printed): `email`, `atlassian_token`, `github_t
 
 ## 9. Manual / Organizational Checklist
 
-- [ ] Rotate `SHIPGUARD_MCP_BEARER_TOKEN`; update local `mcp.json` privately; scrub Git history or keep the repository private. Decide on author-email history.
+- [ ] Rotate `SHIPGUARD_MCP_BEARER_TOKEN`; update local `mcp.json` privately; scrub Git history or keep the repository private. Decide on author-email history. **User decision 2026-12-18: document only for now — no rotation, history rewrite, or force push was performed.** Revisit before making the repository public.
 - [ ] Run `forge login`, then `forge lint`, `forge deploy -e development --non-interactive`, install/upgrade on both Jira and Confluence, create/list `mcpEndpoint` webtrigger.
 - [ ] Confirm `forge lint` and live deploy accept the removed `read:confluence-props` scope and remaining Confluence search scopes on the tenant.
 - [ ] Run live MCP smoke (`401` without auth; `initialize`, `tools/list`, `tools/call` `20 / BLOCKED / mock`; `notifications/initialized` `202`).
@@ -170,3 +170,23 @@ Scan rules (matched values never printed): `email`, `atlassian_token`, `github_t
 - [ ] Review `iframe-resizer@4.4.5` postinstall script if policy requires.
 - [ ] Optionally run seeder with live credentials (env-only) and re-test live mode; restore `SHIPGUARD_USE_MOCK_GRAPH=true` for the scripted demo.
 - [ ] Record/upload the <5 minute video, complete Devpost fields, select track **Apps for Software Teams** and accurate bonus tracks, add collaborators, and submit before **December 22, 2026 @ 12:00 PM PT**.
+
+---
+
+## 10. Security Test Re-run & Decision Log (2026-12-18)
+
+A fresh offline security pass was executed on branch `feat/ui-seeding-demo-kit` (HEAD `ffe28bd`). No files were changed by the scan itself.
+
+| Check | Command | Result |
+|---|---|---|
+| Dependency audit | `npm audit --audit-level=low` | `0 vulnerabilities` |
+| Offline edge-case suite | `SHIPGUARD_USE_MOCK_GRAPH=true SHIPGUARD_MCP_BEARER_TOKEN=<test-only> node scripts/verify-edge-cases.mjs` | `Edge-case checks passed: 19` (auth/protocol errors, 413, prototype pollution, context mismatch, token redaction, clamp, validators, sanitizer) |
+| Manifest validation | `require('@forge/manifest').validate(false, 'manifest.yml')` | `success: true`, `errors: []`, `warnings: []` |
+| Current-tree secret scan | `git grep -n -I -E 'gho_|ghp_|shpat_|ATATT|Bearer [A-Za-z0-9_-]{24,}|email'` over tracked files | Only the intentional test literal `https://user:pass@example.com` in `scripts/verify-edge-cases.mjs`; no real credential |
+| Tracked sensitive files | `git ls-files mcp.json node_modules` | Empty — neither is tracked at HEAD |
+
+**Re-confirmed historical exposure (no values reproduced here):** commit `9731725` added `mcp.json` and `mcp.example.json` containing a bearer token (length 39) and a Forge `hello.atlassian-dev.net` webtrigger URL (length 69); those files were removed in `6c0c1e4` and `d90fe13`. The values remain recoverable from Git history even though HEAD is clean. Historical `node_modules/` was also committed and later removed. This restates H-01 and Section 6; it is not a new finding.
+
+**Decision recorded:** the owner chose **document only**. No token rotation, no `git filter-repo`/BFG rewrite, no force push, and no secret-file read were performed in response to this re-run. Treat H-01 as still OPEN and revisit before any public release or collaborator access beyond the current private team.
+
+**Not covered:** `forge lint`, `forge deploy`, `forge install`, webtrigger creation, and live MCP/Rovo smoke tests remain unrun because Forge CLI login is unavailable in this environment.
