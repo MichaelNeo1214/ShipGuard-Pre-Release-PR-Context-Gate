@@ -250,7 +250,7 @@ export interface ValidationResult<T> {
 /* ======================================================================== */
 
 export interface GetGateAnalysisInput {
-  issueKey: string;
+  issueKey?: string;
 }
 
 export interface GetGateAnalysisOutput {

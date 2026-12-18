@@ -7,10 +7,11 @@ import {
   CreateMitigationSubtaskOutput,
 } from '../types/shipguard';
 import {
-  requireValidIssueKey,
-  validateSummary,
-  validateAccountId,
-} from '../utils/inputValidation';
+  assertIssueKey,
+  assertOptionalAccountId,
+  sanitizeSummary,
+  untrustedText,
+} from '../security/validation';
 
 /* ======================================================================== */
 /* Atlassian Document Format (ADF) types                                    */
@@ -68,6 +69,9 @@ async function resolveSubtaskIssueTypeId(projectKey: string): Promise<string> {
   const response = await API.asApp().requestJira(
     route`/rest/api/3/project/${projectKey}`
   );
+  if (!response.ok) {
+    throw new Error(`Could not load project ${projectKey} (HTTP ${response.status})`);
+  }
   const project: JiraProjectResponse = await response.json();
 
   const subtaskType = project.issueTypes.find(
@@ -90,8 +94,8 @@ async function resolveSubtaskIssueTypeId(projectKey: string): Promise<string> {
 export async function analyzeReleaseReadiness(input: {
   issueKey: string;
 }): Promise<AnalyzeReleaseReadinessOutput> {
-  const key = requireValidIssueKey(input.issueKey);
-  const context = await getTeamworkGraphContext(key);
+  const issueKey = assertIssueKey(input?.issueKey);
+  const context = await getTeamworkGraphContext(issueKey);
   const analysis = scoreRisk(context);
   return { analysis };
 }
@@ -103,8 +107,8 @@ export async function analyzeReleaseReadiness(input: {
 export async function postGateReportToJira(input: {
   issueKey: string;
 }): Promise<PostGateReportToJiraOutput> {
-  const key = requireValidIssueKey(input.issueKey);
-  const context = await getTeamworkGraphContext(key);
+  const issueKey = assertIssueKey(input?.issueKey);
+  const context = await getTeamworkGraphContext(issueKey);
   const analysis = scoreRisk(context);
 
   const adfBody: AdfDocument = buildAdfDocument([
@@ -116,14 +120,16 @@ export async function postGateReportToJira(input: {
     '',
     `### Risk Signals`,
     ...analysis.breakdown.signals.map(
-      (s) => `- ${s.reason} (${s.points} pts)`
+      (s) => `- ${untrustedText(s.reason)} (${s.points} pts)`
     ),
     analysis.breakdown.signals.length === 0
       ? `- No risk signals detected. All context checks passed.`
       : '',
     '',
     `### Mitigation Steps`,
-    ...analysis.mitigations.map((m) => `- ${m.step} — ${m.citation}`),
+    ...analysis.mitigations.map(
+      (m) => `- ${untrustedText(m.step)} — ${untrustedText(m.citation)}`
+    ),
     analysis.mitigations.length === 0
       ? `- No mitigation steps required.`
       : '',
@@ -136,7 +142,7 @@ export async function postGateReportToJira(input: {
   ]);
 
   const response = await API.asApp().requestJira(
-    route`/rest/api/3/issue/${analysis.issueKey}/comment`,
+    route`/rest/api/3/issue/${issueKey}/comment`,
     {
       method: 'POST',
       headers: {
@@ -146,6 +152,9 @@ export async function postGateReportToJira(input: {
     }
   );
 
+  if (!response.ok) {
+    throw new Error(`Jira rejected the audit comment (HTTP ${response.status})`);
+  }
   const json = (await response.json()) as { id: string };
   return { commentId: json.id, success: true };
 }
@@ -159,42 +168,31 @@ export async function createMitigationSubtask(input: {
   summary: string;
   ownerAccountId?: string;
 }): Promise<CreateMitigationSubtaskOutput> {
-  const parentKey = requireValidIssueKey(input.parentIssueKey);
-
-  const summaryResult = validateSummary(input.summary);
-  if (!summaryResult.valid || !summaryResult.value) {
-    throw new Error(summaryResult.error ?? 'Invalid summary');
-  }
-  const sanitizedSummary = summaryResult.value;
-
-  let validatedOwnerId: string | undefined;
-  if (input.ownerAccountId) {
-    const ownerResult = validateAccountId(input.ownerAccountId);
-    if (!ownerResult.valid || !ownerResult.value) {
-      throw new Error(ownerResult.error ?? 'Invalid owner account ID');
-    }
-    validatedOwnerId = ownerResult.value;
-  }
+  const parentIssueKey = assertIssueKey(input?.parentIssueKey, 'parentIssueKey');
+  const summary = sanitizeSummary(input?.summary);
+  const ownerAccountId = assertOptionalAccountId(input?.ownerAccountId);
 
   const parentResponse = await API.asApp().requestJira(
-    route`/rest/api/3/issue/${parentKey}?fields=id,key,project`
+    route`/rest/api/3/issue/${parentIssueKey}?fields=project`
   );
+  if (!parentResponse.ok) {
+    throw new Error('Parent issue not found or not accessible');
+  }
   const parentJson = (await parentResponse.json()) as {
     id: string;
     key: string;
-    project: { key: string; id: string };
+    fields: { project: { key: string; id: string } };
   };
-
-  // Validate that the parent issue exists and belongs to a valid project
-  if (!parentJson.id || !parentJson.key || !parentJson.project?.key) {
+  const projectKey = parentJson.fields?.project?.key;
+  if (!parentJson.id || !parentJson.key || !projectKey) {
     throw new Error('Parent issue is missing required fields');
   }
 
-  const subtaskTypeId = await resolveSubtaskIssueTypeId(parentJson.project.key);
+  const subtaskTypeId = await resolveSubtaskIssueTypeId(projectKey);
 
   const fields: Record<string, unknown> = {
-    project: { key: parentJson.project.key },
-    summary: sanitizedSummary,
+    project: { key: projectKey },
+    summary,
     issuetype: { id: subtaskTypeId },
     parent: { id: parentJson.id },
     description: {
@@ -214,8 +212,8 @@ export async function createMitigationSubtask(input: {
     },
   };
 
-  if (validatedOwnerId) {
-    fields['assignee'] = { accountId: validatedOwnerId };
+  if (ownerAccountId) {
+    fields['assignee'] = { accountId: ownerAccountId };
   }
 
   const createResponse = await API.asApp().requestJira(
@@ -229,6 +227,9 @@ export async function createMitigationSubtask(input: {
     }
   );
 
+  if (!createResponse.ok) {
+    throw new Error(`Jira rejected subtask creation (HTTP ${createResponse.status})`);
+  }
   const createJson = (await createResponse.json()) as {
     id: string;
     key: string;

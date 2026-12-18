@@ -1,7 +1,7 @@
 {
   "servers": {
     "shipguard": {
-      "url": "<YOUR_MCP_WEBTRIGGER_URL>",
+      "url": "https://<your-app-id>.hello.atlassian-dev.net/x1/<your-webtrigger-id>",
       "headers": {
         "Authorization": "Bearer <YOUR_SHIPGUARD_MCP_BEARER_TOKEN>"
       }
