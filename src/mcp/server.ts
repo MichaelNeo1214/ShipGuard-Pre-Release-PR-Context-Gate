@@ -24,6 +24,7 @@ import {
   UNTRUSTED_CONTENT_NOTICE,
 } from '../security/validation';
 import { WebTriggerRequest, WebTriggerResponse } from '@forge/api';
+import { sanitizeObject } from '../utils/inputValidation';
 
 /* ======================================================================== */
 /* JSON-RPC helpers                                                         */
@@ -315,6 +316,11 @@ function parseJsonRpcRequest(body: string): { request: JsonRpcRequest | null; er
     };
   }
 
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    // Prototype pollution guard: strip __proto__ / constructor / prototype keys
+    parsed = sanitizeObject(parsed as Record<string, unknown>);
+  }
+
   if (
     !parsed ||
     typeof parsed !== 'object' ||
@@ -345,6 +351,7 @@ function parseJsonRpcRequest(body: string): { request: JsonRpcRequest | null; er
 export async function mcpHandler(
   req: WebTriggerRequest
 ): Promise<WebTriggerResponse> {
+  // Fail-closed authentication
   if (!verifyBearerToken(req.headers)) {
     return {
       statusCode: 401,

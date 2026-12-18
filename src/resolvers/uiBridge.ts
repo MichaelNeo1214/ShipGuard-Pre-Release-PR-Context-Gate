@@ -100,7 +100,7 @@ resolver.define<unknown, GetMcpConfigSnippetOutput>(
             args: ['mcp-remote-client', endpointUrl],
             env: {
               SHIPGUARD_MCP_ENDPOINT: endpointUrl,
-              SHIPGUARD_MCP_BEARER_TOKEN: '${SHIPGUARD_MCP_BEARER_TOKEN}',
+              SHIPGUARD_MCP_BEARER_TOKEN: '<YOUR_SHIPGUARD_MCP_BEARER_TOKEN>',
             },
           },
         },

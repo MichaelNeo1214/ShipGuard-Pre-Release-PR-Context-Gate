@@ -183,7 +183,10 @@ export async function createMitigationSubtask(input: {
     key: string;
     fields: { project: { key: string; id: string } };
   };
-  const projectKey = parentJson.fields.project.key;
+  const projectKey = parentJson.fields?.project?.key;
+  if (!parentJson.id || !parentJson.key || !projectKey) {
+    throw new Error('Parent issue is missing required fields');
+  }
 
   const subtaskTypeId = await resolveSubtaskIssueTypeId(projectKey);
 

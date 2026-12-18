@@ -15,7 +15,7 @@ import {
   STALE_ADR_AGE_DAYS,
   RECENT_INCIDENT_AGE_DAYS,
 } from '../config/constants';
-import { assertIssueKey } from '../security/validation';
+import { assertIssueKey, untrustedText } from '../security/validation';
 
 /* ======================================================================== */
 /* Forge API response shapes                                                */
@@ -145,14 +145,14 @@ function mapStatusCategory(categoryKey: string): 'To Do' | 'In Progress' | 'Done
 }
 
 /* ======================================================================== */
-/* Entity mappers                                                           */
+/* Entity mappers (with input sanitization)                                 */
 /* ======================================================================== */
 
 function mapJiraIssue(response: JiraIssueResponse): JiraIssue {
   return {
     key: response.key,
     id: response.id,
-    summary: response.fields.summary,
+    summary: untrustedText(response.fields.summary),
     status: response.fields.status.name,
     statusCategory: mapStatusCategory(response.fields.status.statusCategory.key),
     assigneeAccountId: response.fields.assignee?.accountId,
@@ -178,7 +178,7 @@ function mapConfluencePage(response: ConfluencePageResponse): ConfluencePage {
 
   return {
     pageId: response.id,
-    title: response.title,
+    title: untrustedText(response.title),
     spaceKey: response.space.key,
     contentType: response.type,
     url: `${response._links.base}${response._links.webui}`,
@@ -426,7 +426,7 @@ async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphCon
     const incidentJson = (await incidentResponse.json()) as JiraIncidentSearchResponse;
     recentIncidents = incidentJson.issues.map((inc) => ({
       key: inc.key,
-      summary: inc.fields.summary,
+      summary: untrustedText(inc.fields.summary),
       severity: mapIncidentSeverity(inc.fields.labels ?? [], inc.fields.priority?.name),
       status: inc.fields.status.name,
       component:
@@ -474,7 +474,7 @@ async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphCon
     } else {
       ownerMap.set(lead.accountId, {
         accountId: lead.accountId,
-        displayName: lead.displayName,
+        displayName: untrustedText(lead.displayName),
         email: lead.emailAddress,
         components: [componentName],
       });
