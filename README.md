@@ -67,8 +67,9 @@ ShipGuard turns those signals into one deterministic gate result with explicit e
 | Blockers | `PROJ-100` upstream, In Progress | Jira `issuelinks` with `Blocks` link type; mirrors upstream/downstream status |
 | ADR pages | `ADR-014` stale by 47 days; runbook current | Confluence CQL `text ~ "ISSUE-KEY"` search; issue key matched in title or body |
 | Context drift | ADR last modified >30 days before ticket creation | `ticketCreated - pageLastModified` in days; stale only when page is an ADR and drift >30 days |
-| Incidents | `PROJ-99` P1 on `checkout-core` | Jira JQL `labels = "shipguard-incident"` within 90 days; severity/component parsed from labels |
-| Owners | Sarah Chen for `checkout-core` | Jira component leads for components on the target issue |
+| Incidents | `PROJ-99` P1 on `checkout-core` (plus `PROJ-105`/`PROJ-106` fixtures) | Jira JQL `labels = "shipguard-incident"` within 90 days; severity/component parsed from labels |
+| Owners | Sarah Chen for `checkout-core` (plus Daniel Park/Aisha Rahman fixtures) | Jira component leads for components on the target issue |
+| Linked entities | 20 mock Jira/Confluence/owner nodes exposed to the panel | Live mode derives entities from Jira/Confluence REST; no flat graph list is emitted |
 
 All Jira/Confluence text fields — including status names, component names, incident text, and owner display names — pass through `sanitizeUntrustedText()` before leaving the provider. It strips C0/C1 controls, Unicode bidi overrides and zero-width characters, neutralizes template markers, and truncates to 10,000 characters. Upstream REST calls use a 10-second timeout. Confluence, incident, and owner lookup failures degrade gracefully with a `console.warn` diagnostic (HTTP status only, no secrets) instead of blocking the Jira gate.
 
@@ -208,9 +209,15 @@ Data flow for an analysis:
 ├── SECURITY.md
 ├── PRIVACY.md
 ├── AUDIT_SECURITY_PRIVACY_REPORT.md
+├── docs/
+│   ├── ux-wireframe-flow.md
+│   ├── mock-workspace-entities.md
+│   └── installation-and-judge-guide.md
 ├── FINAL_SUBMISSION_CHECKLIST.md
 ├── scripts/
-│   └── seed-demo.mjs
+│   ├── seed-demo.mjs
+│   ├── verify-mock-workspace.mjs
+│   └── verify-edge-cases.mjs
 └── src/
     ├── index.ts
     ├── config/constants.ts
@@ -347,6 +354,8 @@ Expected in mock mode: `initialize` returns protocol `2024-11-05`; `tools/list` 
 ```powershell
 npm install
 node --check scripts/seed-demo.mjs
+node --check scripts/verify-mock-workspace.mjs
+node --check scripts/verify-edge-cases.mjs
 npx tsc --noEmit
 npm run build
 forge lint
@@ -464,6 +473,9 @@ With `SHIPGUARD_USE_MOCK_GRAPH=true`, open `PROJ-101` in Jira and open the **Shi
 - Tier: `BLOCKED`
 - Signals: `ACTIVE_BLOCKER` (`PROJ-100`, `-35`), `STALE_ADR` (`ADR-014`, 47 drift days, `-20`), `RECENT_COMPONENT_INCIDENT` (`PROJ-99`, P1, `-25`)
 - Component owner: Sarah Chen (`checkout-core`)
+- Connected Context: 20 linked mock entities (9 Jira issues, 8 Confluence pages, 3 owners); the Done blocker `PROJ-104` is present in evidence but filtered from the active blocker list
+- UI design/wireframe: `docs/ux-wireframe-flow.md`
+- Entity inventory & relations: `docs/mock-workspace-entities.md`
 
 ### Live mode notes
 
@@ -482,7 +494,11 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 | `npx tsc --noEmit` | exit `0` (re-run 2026-12-18) |
 | `npm run build` | exit `0` |
 | `node --check scripts/seed-demo.mjs` | exit `0` |
+| `node --check scripts/verify-mock-workspace.mjs` | exit `0` |
+| `node --check scripts/verify-edge-cases.mjs` | exit `0` |
 | `npm audit` (all severities) | exit `0`; `0` vulnerabilities (`info: 0, low: 0, moderate: 0, high: 0, critical: 0`) |
+| Offline mock workspace verification (`SHIPGUARD_USE_MOCK_GRAPH=true node scripts/verify-mock-workspace.mjs`) | exit `0`; 20 linked entities; `PROJ-101` remains `20/100` `BLOCKED` |
+| Offline edge-case suite (`SHIPGUARD_USE_MOCK_GRAPH=true SHIPGUARD_MCP_BEARER_TOKEN=<test-only-token> node scripts/verify-edge-cases.mjs`) | exit `0`; 19 checks covering MCP auth/protocol errors, notification, schema, prototype pollution, oversized body, resolver context mismatch, token redaction, risk clamping, validators, and text sanitization |
 | Offline manifest validation with `@forge/manifest` `validate(false, 'manifest.yml')` (same engine as `forge lint`) | `success: true`, `errors: []` |
 | Offline handler smoke on `dist/index.js` (44 checks in the latest pass, exit `0`): auth `401` cases (missing/wrong/short configured token/missing configured token/malformed scheme/double space/trailing token/lowercase scheme/query-string token), case-insensitive header success, `initialize` `200`, notifications `202`, `tools/list` 3 strict schemas with `additionalProperties: false`, all 3 MCP tools (`PROJ-101` -> `20 / BLOCKED / mock`; blocking graph `PROJ-100` + ADR page `123456789` drift `47`; mitigation delegation with offline stubbed Jira write and auto owner), invalid args `-32602`, unknown tool/method generic errors without reflection, invalid envelope/parse `400` (`-32600`/`-32700`), multi-byte UTF-8 >100 KB `413`, 500-level nesting + prototype pollution strip, untrusted-text control/bidi/zero-width stripping, resolver context binding + mismatch rejection + client owner ignored, MCP snippet placeholder without token, risk score `100/80/55/50/45/20/0` and tier mapping, NaN-date context, seeder loopback/HTTP/credential URL rejection, audit-log JSON without token or issue key | all pass, exit `0` |
 | `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | Not run in the latest pass: the local Forge CLI has no stored login and `FORGE_EMAIL` / `FORGE_API_TOKEN` are not set. Run `forge login` (or export the two variables), then run the commands in section 9 and the smoke test in section 8. |
@@ -498,7 +514,7 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 - **Design:** native Jira issue panel with clear tier lozenge, cited evidence, mitigations, actions, and MCP config viewer.
 - **Potential impact:** catches blockers, stale ADRs, repeated component incidents, and missing ownership before release.
 - **Innovation:** the same deterministic gate spans Jira UI, Rovo Chat, and local IDE MCP clients without LLM-credit dependence.
-- **Presentation:** `DEMO_AND_SUBMISSION_KIT.md` contains the 4m30s storyboard, Devpost copy, judge instructions, and final checklist.
+- **Presentation:** `DEMO_AND_SUBMISSION_KIT.md` contains the 4m30s storyboard, Devpost copy, judge instructions, and final checklist. `docs/installation-and-judge-guide.md` is the fill-in-ready install/trial guide with placeholders for the demo site, app ID, and MCP webtrigger URL.
 
 ### Troubleshooting
 

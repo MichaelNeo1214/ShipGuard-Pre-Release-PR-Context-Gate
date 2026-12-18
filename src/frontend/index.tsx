@@ -25,6 +25,7 @@ import type {
   PostGateReportToJiraOutput,
   RiskTier,
   SignalScore,
+  WorkspaceEntity,
 } from '../types/shipguard';
 
 type LozengeAppearance = 'success' | 'moved' | 'removed';
@@ -389,6 +390,30 @@ const App = (): React.ReactElement => {
           </Stack>
         </Box>
       )}
+
+      {analysis.evidence.workspaceEntities &&
+        analysis.evidence.workspaceEntities.length > 0 && (
+          <Box padding="space.150">
+            <Stack space="space.100">
+              <Heading as="h4">Connected Context ({analysis.evidence.workspaceEntities.length} entities)</Heading>
+              <Text>
+                Linked Jira, Confluence, and owner nodes in the seeded mock workspace.
+              </Text>
+              {analysis.evidence.workspaceEntities.map(
+                (entity: WorkspaceEntity, idx: number) => (
+                  <Stack key={`entity-${entity.kind}-${entity.ref}-${idx}`} space="space.050">
+                    <Text>
+                      <Text as="strong">{entity.label}:</Text> {entity.detail}
+                    </Text>
+                    {isSafeHttpsUrl(entity.url) && (
+                      <Link href={entity.url}>Open entity</Link>
+                    )}
+                  </Stack>
+                )
+              )}
+            </Stack>
+          </Box>
+        )}
 
       <Box padding="space.150">
         <Stack space="space.100">

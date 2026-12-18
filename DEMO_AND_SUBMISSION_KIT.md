@@ -164,6 +164,8 @@ The score is deterministic: base 100, minus 35 per active blocker, minus 20 per 
 
 Replace `<...>` placeholders before sharing with judges. Never send real bearer tokens in public Devpost text; provide access through the approved private channel or a rotating demo secret mechanism.
 
+For the full installation/deploy/webtrigger walkthrough plus a shareable judge trial template, use `docs/installation-and-judge-guide.md`.
+
 ### Prerequisites
 
 - Access to the Jira + Confluence demo site: `<DEMO_SITE_URL>`
@@ -181,6 +183,7 @@ Replace `<...>` placeholders before sharing with judges. Never send real bearer 
    - Data source shows `Mock demo data (not live tenant state)` when mock mode is active.
    - Risk Signals list `ACTIVE_BLOCKER` (`PROJ-100`, `-35`), `STALE_ADR` (`ADR-014`, drift 47 days, `-20`), and `RECENT_COMPONENT_INCIDENT` (`PROJ-99`, P1, `-25`).
    - Recommended Mitigations cites the same entities.
+   - **Connected Context (20 entities)** lists linked Jira/Confluence/owner nodes from the mock workspace (`docs/mock-workspace-entities.md`).
    - Clicking **Show IDE MCP Config** displays JSON with placeholders and never a live secret.
 4. Optional write check on a disposable issue: click **Create Mitigation Subtask** and **Post Audit Report to Jira**; verify a subtask and ADF comment appear on the issue. Click **Re-Evaluate Gate** to refresh.
 
@@ -226,6 +229,8 @@ Expected:
 ```powershell
 npm install
 node --check scripts/seed-demo.mjs
+node --check scripts/verify-mock-workspace.mjs
+node --check scripts/verify-edge-cases.mjs
 npx tsc --noEmit
 npm run build
 forge lint
@@ -233,6 +238,16 @@ npm audit
 ```
 
 All commands must exit `0`. `npm audit` passes with zero vulnerabilities at all severities via the documented `prosemirror-view` override; see `README.md` section 12 for details.
+
+For offline edge-case coverage, run the dedicated suite after `npm run build`:
+
+```powershell
+$env:SHIPGUARD_USE_MOCK_GRAPH = 'true'
+$env:SHIPGUARD_MCP_BEARER_TOKEN = '0123456789abcdef'  # test-only value
+node scripts/verify-edge-cases.mjs
+```
+
+Expected: `Edge-case checks passed: 19`.
 
 ---
 

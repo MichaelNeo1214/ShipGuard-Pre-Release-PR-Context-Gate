@@ -161,7 +161,7 @@ Scan rules (matched values never printed): `private_key`, `atlassian_token`, `gi
 
 ## 9. Manual / Organizational Checklist
 
-- [ ] Rotate `SHIPGUARD_MCP_BEARER_TOKEN`; update local `mcp.json` privately; scrub Git history or keep the repository private. Decide on author-email history.
+- [ ] Rotate `SHIPGUARD_MCP_BEARER_TOKEN` (`development` + `production`), update local `mcp.json` privately, and regenerate the webtrigger; scrub Git history or keep the repository private. Decide on author-email history. **Decision log 2026-12-18: initially document only; after `gh repo view` showed the repository is PUBLIC, the owner chose token rotation instead of a visibility change.** No history rewrite or force push was performed, and this environment could not execute the rotation (no Forge CLI login). H-01 stays OPEN until rotation is confirmed.
 - [ ] Run `forge login`, then `forge lint`, `forge deploy -e development --non-interactive`, install/upgrade on both Jira and Confluence, create/list `mcpEndpoint` webtrigger.
 - [ ] Confirm `forge lint` and live deploy accept the removed `read:confluence-props` scope and remaining Confluence search scopes on the tenant.
 - [ ] Run live MCP smoke (`401` without auth; `initialize`, `tools/list`, `tools/call` `20 / BLOCKED / mock`; `notifications/initialized` `202`).
@@ -172,3 +172,24 @@ Scan rules (matched values never printed): `private_key`, `atlassian_token`, `gi
 - [ ] Review `iframe-resizer@4.4.5` postinstall script if policy requires.
 - [ ] Optionally run seeder with live credentials (env-only) and re-test live mode; restore `SHIPGUARD_USE_MOCK_GRAPH=true` for the scripted demo.
 - [ ] Record/upload the <5 minute video, complete Devpost fields, select track **Apps for Software Teams** and accurate bonus tracks, add collaborators, and submit before **December 22, 2026 @ 12:00 PM PT**.
+
+---
+
+## 10. Security Test Re-run & Decision Log (2026-12-18)
+
+A fresh offline security pass was executed on branch `feat/ui-seeding-demo-kit` (HEAD `ffe28bd`). No files were changed by the scan itself.
+
+| Check | Command | Result |
+|---|---|---|
+| Dependency audit | `npm audit --audit-level=low` | `0 vulnerabilities` |
+| Offline edge-case suite | `SHIPGUARD_USE_MOCK_GRAPH=true SHIPGUARD_MCP_BEARER_TOKEN=<test-only> node scripts/verify-edge-cases.mjs` | `Edge-case checks passed: 19` (auth/protocol errors, 413, prototype pollution, context mismatch, token redaction, clamp, validators, sanitizer) |
+| Manifest validation | `require('@forge/manifest').validate(false, 'manifest.yml')` | `success: true`, `errors: []`, `warnings: []` |
+| Current-tree secret scan | `git grep -n -I -E 'gho_|ghp_|shpat_|ATATT|Bearer [A-Za-z0-9_-]{24,}|email'` over tracked files | Only the intentional test literal `https://user:pass@example.com` in `scripts/verify-edge-cases.mjs`; no real credential |
+| Tracked sensitive files | `git ls-files mcp.json node_modules` | Empty — neither is tracked at HEAD |
+| Repository visibility | `gh repo view --json visibility,isPrivate` | `PUBLIC`. Attempted `gh repo edit --visibility private --accept-visibility-change-consequences` returned HTTP `404`; authenticated account has `push` but not `admin`, so the owner must change visibility or grant admin |
+
+**Re-confirmed historical exposure (no values reproduced here):** commit `9731725` added `mcp.json` and `mcp.example.json` containing a bearer token (length 39) and a Forge `hello.atlassian-dev.net` webtrigger URL (length 69); those files were removed in `6c0c1e4` and `d90fe13`. The values remain recoverable from Git history even though HEAD is clean. Historical `node_modules/` was also committed and later removed. This restates H-01 and Section 6; it is not a new finding.
+
+**Decision log:** the owner first chose **document only**, so no token rotation, history rewrite, force push, or secret-file read was performed during the re-run. A later check showed the repository is actually **PUBLIC**, which raises the impact of H-01. An attempt to switch visibility to private failed with HTTP `404` because the authenticated GitHub account has push but not admin permission; the repository remains public. The owner then chose **token rotation** instead of a visibility change or history rewrite. Rotation of `SHIPGUARD_MCP_BEARER_TOKEN` in `development` and `production`, redeploy, and webtrigger regeneration must be executed by the owner outside this environment (no Forge CLI login here); no token value was recorded or exchanged in chat, Git, or docs. H-01 stays OPEN until rotation is verified with live smoke tests. The historical material remains in Git history, so visibility/scrubbing must be revisited before publication to a wider audience.
+
+**Not covered:** `forge lint`, `forge deploy`, `forge install`, webtrigger creation, and live MCP/Rovo smoke tests remain unrun because Forge CLI login is unavailable in this environment.

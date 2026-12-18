@@ -77,8 +77,18 @@ export interface TeamworkGraphContext {
   contextDrift: ContextDriftSignal[];
   recentIncidents: IncidentTicket[];
   componentOwners: ComponentOwner[];
+  workspaceEntities?: WorkspaceEntity[];
   queriedAt: string;
   source: 'mock' | 'live';
+}
+
+/** A linked node in the demo context graph (used to make the mock workspace visible). */
+export interface WorkspaceEntity {
+  kind: 'jira_issue' | 'confluence_page' | 'component_owner';
+  ref: string;
+  label: string;
+  detail: string;
+  url: string;
 }
 
 /* ======================================================================== */
@@ -122,6 +132,7 @@ export interface GateAnalysisResult {
     staleAdrs: ContextDriftSignal[];
     incidents: IncidentTicket[];
     owners: ComponentOwner[];
+    workspaceEntities?: WorkspaceEntity[];
   };
   source: 'mock' | 'live';
   generatedAt: string;

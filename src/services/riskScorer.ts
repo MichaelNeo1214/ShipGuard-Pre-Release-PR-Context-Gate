@@ -9,6 +9,7 @@ import {
   ContextDriftSignal,
   IncidentTicket,
   ComponentOwner,
+  WorkspaceEntity,
 } from '../types/shipguard';
 import {
   RISK_WEIGHTS,
@@ -246,6 +247,7 @@ export function scoreRisk(context: TeamworkGraphContext): GateAnalysisResult {
       staleAdrs: context.contextDrift.filter((d) => d.isStale),
       incidents: context.recentIncidents,
       owners: context.componentOwners,
+      workspaceEntities: context.workspaceEntities,
     },
     source: context.source,
     generatedAt: new Date().toISOString(),
