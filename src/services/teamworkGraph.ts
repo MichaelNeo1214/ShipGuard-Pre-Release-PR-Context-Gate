@@ -11,7 +11,6 @@ import {
 } from '../types/shipguard';
 import {
   SHIPGUARD_USE_MOCK_GRAPH,
-  SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT,
   SHIPGUARD_JIRA_BASE_URL,
   SHIPGUARD_CONFLUENCE_BASE_URL,
   STALE_ADR_AGE_DAYS,
@@ -19,24 +18,64 @@ import {
 } from '../config/constants';
 import {
   requireValidIssueKey,
+  requireValidProjectKey,
   sanitizeUntrustedText,
 } from '../utils/inputValidation';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /* ======================================================================== */
 /* Forge API response shapes                                                */
 /* ======================================================================== */
+
+interface JiraStatusResponse {
+  name: string;
+  statusCategory: { key: string };
+}
+
+interface JiraUserResponse {
+  accountId: string;
+  displayName: string;
+}
+
+interface JiraLinkedIssueResponse {
+  id: string;
+  key: string;
+  fields: {
+    summary: string;
+    status: JiraStatusResponse;
+    assignee?: JiraUserResponse | null;
+    reporter?: JiraUserResponse | null;
+    components?: Array<{ name: string }>;
+    created?: string;
+    updated?: string;
+  };
+}
+
+interface JiraIssueLinkResponse {
+  type: {
+    name: string;
+    inward: string;
+    outward: string;
+  };
+  inwardIssue?: JiraLinkedIssueResponse;
+  outwardIssue?: JiraLinkedIssueResponse;
+}
 
 interface JiraIssueResponse {
   id: string;
   key: string;
   fields: {
     summary: string;
-    status: { name: string; statusCategory: { key: string } };
-    assignee: { accountId: string; displayName: string } | null;
-    reporter: { accountId: string; displayName: string } | null;
-    components: Array<{ name: string }>;
-    created: string;
-    updated: string;
+    status: JiraStatusResponse;
+    assignee?: JiraUserResponse | null;
+    reporter?: JiraUserResponse | null;
+    components?: Array<{ name: string }>;
+    created?: string;
+    updated?: string;
+    project?: { key: string; id?: string };
+    issuelinks?: JiraIssueLinkResponse[];
+    labels?: string[];
   };
 }
 
@@ -46,13 +85,19 @@ interface JiraSearchResponse {
     key: string;
     fields: {
       summary: string;
-      status: { name: string; statusCategory: { key: string } };
-      assignee: { accountId: string; displayName: string } | null;
-      components: Array<{ name: string }>;
-      created: string;
-      updated: string;
+      status: JiraStatusResponse;
+      labels?: string[];
+      created?: string;
+      components?: Array<{ name: string }>;
     };
   }>;
+}
+
+interface JiraComponentResponse {
+  id?: string;
+  name: string;
+  leadAccountId?: string;
+  lead?: JiraUserResponse;
 }
 
 interface ConfluencePageResponse {
@@ -60,7 +105,7 @@ interface ConfluencePageResponse {
   title: string;
   space: { key: string };
   type: 'page' | 'blogpost';
-  _links: { base: string; webui: string };
+  _links: { base?: string; webui?: string };
   history: {
     createdDate: string;
     lastUpdated: { when: string };
@@ -69,6 +114,28 @@ interface ConfluencePageResponse {
 
 interface ConfluenceSearchResponse {
   results: ConfluencePageResponse[];
+}
+
+/* ======================================================================== */
+/* URL helpers                                                              */
+/* ======================================================================== */
+
+function stripTrailingSlash(value: string): string {
+  return value.replace(/\/+$/, '');
+}
+
+function jiraIssueUrl(issueKey: string): string {
+  const base = stripTrailingSlash(SHIPGUARD_JIRA_BASE_URL);
+  return base ? `${base}/browse/${issueKey}` : '';
+}
+
+function confluencePageUrl(spaceKey: string, pageId: string): string {
+  const base = stripTrailingSlash(SHIPGUARD_CONFLUENCE_BASE_URL);
+  if (!base) {
+    return '';
+  }
+  const wikiRoot = base.endsWith('/wiki') ? base : `${base}/wiki`;
+  return `${wikiRoot}/spaces/${encodeURIComponent(spaceKey)}/pages/${pageId}`;
 }
 
 /* ======================================================================== */
@@ -91,23 +158,32 @@ function mapStatusCategory(categoryKey: string): 'To Do' | 'In Progress' | 'Done
 /* Entity mappers (with input sanitization)                                 */
 /* ======================================================================== */
 
-function mapJiraIssue(response: JiraIssueResponse): JiraIssue {
+function mapJiraIssue(
+  response: JiraIssueResponse,
+  fallbackCreated: string,
+  fallbackUpdated: string
+): JiraIssue {
   return {
     key: response.key,
     id: response.id,
-    summary: sanitizeUntrustedText(response.fields.summary) as unknown as string,
+    summary: sanitizeUntrustedText(response.fields.summary) as SanitizedText,
     status: response.fields.status.name,
     statusCategory: mapStatusCategory(response.fields.status.statusCategory.key),
     assigneeAccountId: response.fields.assignee?.accountId,
     reporterAccountId: response.fields.reporter?.accountId,
-    components: response.fields.components.map((c) => sanitizeUntrustedText(c.name) as unknown as string),
-    created: response.fields.created,
-    updated: response.fields.updated,
-    url: `${SHIPGUARD_JIRA_BASE_URL}/browse/${response.key}`,
+    components: (response.fields.components ?? []).map(
+      (c) => sanitizeUntrustedText(c.name) as SanitizedText
+    ),
+    created: response.fields.created ?? fallbackCreated,
+    updated: response.fields.updated ?? fallbackUpdated,
+    url: jiraIssueUrl(response.key),
   };
 }
 
-function mapConfluencePage(response: ConfluencePageResponse): ConfluencePage {
+function mapConfluencePage(
+  response: ConfluencePageResponse,
+  matchedIssueKey?: string
+): ConfluencePage {
   const adrKeywords = ['adr', 'architecture decision', 'architecture decision record'];
   const isAdr = adrKeywords.some((kw) => response.title.toLowerCase().includes(kw));
   const linkedIssueKeys: string[] = [];
@@ -118,13 +194,22 @@ function mapConfluencePage(response: ConfluencePageResponse): ConfluencePage {
       linkedIssueKeys.push(match[0]);
     }
   }
+  if (matchedIssueKey && !linkedIssueKeys.includes(matchedIssueKey)) {
+    // The CQL search matched this page on issueKey, even if the key is only in the body.
+    linkedIssueKeys.push(matchedIssueKey);
+  }
+
+  const spaceKey = response.space.key;
+  const base = stripTrailingSlash(response._links.base ?? '');
+  const webui = response._links.webui ?? '';
+  const url = base && webui ? `${base}${webui}` : confluencePageUrl(spaceKey, response.id);
 
   return {
     pageId: response.id,
-    title: sanitizeUntrustedText(response.title) as unknown as string,
-    spaceKey: response.space.key,
+    title: sanitizeUntrustedText(response.title) as SanitizedText,
+    spaceKey,
     contentType: response.type,
-    url: `${response._links.base}${response._links.webui}`,
+    url,
     created: response.history.createdDate,
     lastModified: response.history.lastUpdated.when,
     isAdr,
@@ -132,81 +217,93 @@ function mapConfluencePage(response: ConfluencePageResponse): ConfluencePage {
   };
 }
 
+function computeDrift(
+  page: ConfluencePage,
+  ticketCreated: string
+): ContextDriftSignal {
+  const ticketCreatedMs = Date.parse(ticketCreated);
+  const pageModifiedMs = Date.parse(page.lastModified);
+  const rawDays =
+    Number.isFinite(ticketCreatedMs) && Number.isFinite(pageModifiedMs)
+      ? Math.floor((ticketCreatedMs - pageModifiedMs) / DAY_MS)
+      : 0;
+  const driftDays = Math.max(0, rawDays);
+  return {
+    page,
+    ticketCreated,
+    pageLastModified: page.lastModified,
+    driftDays,
+    isStale: page.isAdr && driftDays > STALE_ADR_AGE_DAYS,
+  };
+}
+
 /* ======================================================================== */
-/* Mock graph adapter                                                       */
+/* Mock graph adapter (deterministic, aligned with scripts/seed-demo.mjs)   */
 /* ======================================================================== */
 
 function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
   const validatedKey = requireValidIssueKey(issueKey);
+  const targetCreated = '2026-11-01T09:00:00.000Z';
   const targetIssue: JiraIssue = {
     key: validatedKey,
     id: '10001',
-    summary: sanitizeUntrustedText('Implement payment gateway migration to Stripe') as unknown as string,
+    summary: sanitizeUntrustedText(
+      'Ship Checkout Service v2.4 to Production'
+    ) as SanitizedText,
     status: 'In Progress',
     statusCategory: 'In Progress',
-    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d1e',
-    reporterAccountId: '5f1a2b3c4d5e6f7a8b9c0d1e',
-    components: ['payments', 'checkout'],
-    created: '2026-11-01T09:00:00.000Z',
+    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
+    reporterAccountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
+    components: ['checkout-core'],
+    created: targetCreated,
     updated: '2026-11-15T14:30:00.000Z',
-    url: `${SHIPGUARD_JIRA_BASE_URL}/browse/${validatedKey}`,
+    url: jiraIssueUrl(validatedKey),
   };
 
   const blockers: BlockingIssue[] = [
     {
       issue: {
-        key: 'PROJ-1001',
+        key: 'PROJ-100',
         id: '10002',
-        summary: sanitizeUntrustedText('Upgrade Stripe SDK to latest version') as unknown as string,
-        status: 'To Do',
-        statusCategory: 'To Do',
+        summary: sanitizeUntrustedText(
+          'Migrate Auth Token Signing Key'
+        ) as SanitizedText,
+        status: 'In Progress',
+        statusCategory: 'In Progress',
         assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
         reporterAccountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
-        components: ['payments'],
+        components: ['checkout-core'],
         created: '2026-10-20T08:00:00.000Z',
-        updated: '2026-10-20T08:00:00.000Z',
-        url: `${SHIPGUARD_JIRA_BASE_URL}/browse/PROJ-1001`,
+        updated: '2026-10-25T10:00:00.000Z',
+        url: jiraIssueUrl('PROJ-100'),
       },
       relationship: 'blocks',
       direction: 'upstream',
-    },
-    {
-      issue: {
-        key: 'PROJ-1002',
-        id: '10003',
-        summary: sanitizeUntrustedText('Update PCI compliance checklist') as unknown as string,
-        status: 'Done',
-        statusCategory: 'Done',
-        assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d3f',
-        reporterAccountId: '5f1a2b3c4d5e6f7a8b9c0d3f',
-        components: ['payments'],
-        created: '2026-10-15T08:00:00.000Z',
-        updated: '2026-10-25T10:00:00.000Z',
-        url: `${SHIPGUARD_JIRA_BASE_URL}/browse/PROJ-1002`,
-      },
-      relationship: 'isBlockedBy',
-      direction: 'downstream',
     },
   ];
 
   const linkedConfluencePages: ConfluencePage[] = [
     {
       pageId: '123456789',
-      title: sanitizeUntrustedText('ADR-001: Payment Gateway Selection Architecture Decision Record') as unknown as string,
-      spaceKey: 'ENG',
+      title: sanitizeUntrustedText(
+        'ADR-014: Checkout Service Tokenization'
+      ) as SanitizedText,
+      spaceKey: 'ARCH',
       contentType: 'page',
-      url: `${SHIPGUARD_CONFLUENCE_BASE_URL}/spaces/ENG/pages/123456789/ADR-001+Payment+Gateway+Selection`,
+      url: confluencePageUrl('ARCH', '123456789'),
       created: '2026-09-01T00:00:00.000Z',
       lastModified: '2026-09-15T00:00:00.000Z',
       isAdr: true,
-      linkedIssueKeys: [validatedKey, 'PROJ-1001'],
+      linkedIssueKeys: [validatedKey, 'PROJ-100'],
     },
     {
       pageId: '123456790',
-      title: sanitizeUntrustedText('Payment Gateway Migration Runbook') as unknown as string,
-      spaceKey: 'ENG',
+      title: sanitizeUntrustedText(
+        'Checkout Service Migration Runbook'
+      ) as SanitizedText,
+      spaceKey: 'ARCH',
       contentType: 'page',
-      url: `${SHIPGUARD_CONFLUENCE_BASE_URL}/spaces/ENG/pages/123456790/Payment+Gateway+Migration+Runbook`,
+      url: confluencePageUrl('ARCH', '123456790'),
       created: '2026-10-01T00:00:00.000Z',
       lastModified: '2026-11-10T00:00:00.000Z',
       isAdr: false,
@@ -214,52 +311,29 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
     },
   ];
 
-  const contextDrift: ContextDriftSignal[] = [
-    {
-      page: linkedConfluencePages[0],
-      ticketCreated: targetIssue.created,
-      pageLastModified: linkedConfluencePages[0].lastModified,
-      driftDays: 47,
-      isStale: true,
-    },
-    {
-      page: linkedConfluencePages[1],
-      ticketCreated: targetIssue.created,
-      pageLastModified: linkedConfluencePages[1].lastModified,
-      driftDays: 5,
-      isStale: false,
-    },
-  ];
+  const contextDrift: ContextDriftSignal[] = linkedConfluencePages.map((page) =>
+    computeDrift(page, targetCreated)
+  );
 
   const recentIncidents: IncidentTicket[] = [
     {
-      key: 'INC-4421',
-      summary: sanitizeUntrustedText('Payment gateway latency spike affecting checkout') as unknown as string,
+      key: 'PROJ-99',
+      summary: sanitizeUntrustedText(
+        'P1 Checkout Latency & Timeout Incident'
+      ) as SanitizedText,
       severity: 'P1',
-      status: 'Resolved',
-      component: 'payments',
-      created: '2026-10-28T03:00:00.000Z',
-      resolved: '2026-10-28T06:30:00.000Z',
-      url: `${SHIPGUARD_JIRA_BASE_URL}/browse/INC-4421`,
-    },
-    {
-      key: 'INC-4450',
-      summary: sanitizeUntrustedText('Intermittent Stripe webhook failures') as unknown as string,
-      severity: 'P2',
-      status: 'Resolved',
-      component: 'payments',
-      created: '2026-11-05T11:00:00.000Z',
-      resolved: '2026-11-05T14:15:00.000Z',
-      url: `${SHIPGUARD_JIRA_BASE_URL}/browse/INC-4450`,
+      status: 'Open',
+      component: 'checkout-core',
+      created: '2026-11-10T08:00:00.000Z',
+      url: jiraIssueUrl('PROJ-99'),
     },
   ];
 
   const componentOwners: ComponentOwner[] = [
     {
       accountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
-      displayName: sanitizeUntrustedText('Sarah Chen') as unknown as string,
-      email: 'sarah.chen@example.com',
-      components: ['payments', 'checkout'],
+      displayName: sanitizeUntrustedText('Sarah Chen') as SanitizedText,
+      components: ['checkout-core'],
     },
   ];
 
@@ -276,120 +350,249 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
 }
 
 /* ======================================================================== */
-/* Live graph adapter                                                       */
+/* Live adapter (Jira + Confluence REST context)                            */
 /* ======================================================================== */
 
-async function buildLiveGraphContext(issueKey: string): Promise<TeamworkGraphContext> {
+function mapBlockers(
+  links: JiraIssueLinkResponse[],
+  targetIssue: JiraIssue
+): BlockingIssue[] {
+  const blockers: BlockingIssue[] = [];
+  const seen = new Set<string>();
+
+  for (const link of links) {
+    if (!/block/i.test(link.type?.name ?? '')) {
+      continue;
+    }
+
+    if (link.inwardIssue) {
+      // Target issue "is blocked by" the linked issue: linked issue is upstream.
+      const linked = link.inwardIssue;
+      const dedupeKey = `upstream:${linked.key}`;
+      if (!seen.has(dedupeKey)) {
+        seen.add(dedupeKey);
+        blockers.push({
+          issue: mapJiraIssue(
+            {
+              id: linked.id,
+              key: linked.key,
+              fields: {
+                ...linked.fields,
+                components: linked.fields.components ?? [],
+                created: linked.fields.created ?? targetIssue.created,
+                updated: linked.fields.updated ?? targetIssue.updated,
+              },
+            },
+            targetIssue.created,
+            targetIssue.updated
+          ),
+          relationship: 'blocks',
+          direction: 'upstream',
+        });
+      }
+    }
+
+    if (link.outwardIssue) {
+      // Target issue "blocks" the linked issue: linked issue is downstream.
+      const linked = link.outwardIssue;
+      const dedupeKey = `downstream:${linked.key}`;
+      if (!seen.has(dedupeKey)) {
+        seen.add(dedupeKey);
+        blockers.push({
+          issue: mapJiraIssue(
+            {
+              id: linked.id,
+              key: linked.key,
+              fields: {
+                ...linked.fields,
+                components: linked.fields.components ?? [],
+                created: linked.fields.created ?? targetIssue.created,
+                updated: linked.fields.updated ?? targetIssue.updated,
+              },
+            },
+            targetIssue.created,
+            targetIssue.updated
+          ),
+          relationship: 'isBlockedBy',
+          direction: 'downstream',
+        });
+      }
+    }
+  }
+
+  return blockers;
+}
+
+async function fetchLiveConfluencePages(
+  issueKey: string
+): Promise<ConfluencePage[]> {
+  try {
+    const cql = `text ~ "${issueKey.replace(/"/g, '\\"')}"`;
+    const response = await API.asApp().requestConfluence(
+      route`/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=20`
+    );
+    if (!response.ok) {
+      return [];
+    }
+    const json = (await response.json()) as ConfluenceSearchResponse;
+    return (json.results ?? []).map((page) =>
+      mapConfluencePage(page, issueKey)
+    );
+  } catch {
+    // Graceful degradation: Confluence unavailable should not block the Jira gate.
+    return [];
+  }
+}
+
+async function fetchLiveIncidents(
+  targetIssue: JiraIssue
+): Promise<IncidentTicket[]> {
+  try {
+    const jql = 'labels = "shipguard-incident" ORDER BY created DESC';
+    const response = await API.asApp().requestJira(
+      route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=summary,status,labels,created,components&maxResults=50`
+    );
+    if (!response.ok) {
+      return [];
+    }
+    const json = (await response.json()) as JiraSearchResponse;
+    const nowMs = Date.now();
+    const incidents: IncidentTicket[] = [];
+
+    for (const raw of json.issues ?? []) {
+      const created = raw.fields.created;
+      if (!created) {
+        continue;
+      }
+      const createdMs = Date.parse(created);
+      if (
+        !Number.isFinite(createdMs) ||
+        nowMs - createdMs > RECENT_INCIDENT_AGE_DAYS * DAY_MS
+      ) {
+        continue;
+      }
+
+      const labels = raw.fields.labels ?? [];
+      const severityLabel = labels
+        .map((label) => /^severity-p([1-4])$/i.exec(label))
+        .find((m): m is RegExpExecArray => m !== null);
+      if (!severityLabel) {
+        continue;
+      }
+      const severity = `P${severityLabel[1]}` as IncidentTicket['severity'];
+      const componentLabel = labels
+        .map((label) => /^component-(.+)$/i.exec(label))
+        .find((m): m is RegExpExecArray => m !== null);
+      const component =
+        componentLabel?.[1] ?? raw.fields.components?.[0]?.name ?? '';
+
+      incidents.push({
+        key: raw.key,
+        summary: sanitizeUntrustedText(raw.fields.summary) as SanitizedText,
+        severity,
+        status: raw.fields.status.name,
+        component: sanitizeUntrustedText(component) as SanitizedText,
+        created,
+        url: jiraIssueUrl(raw.key),
+      });
+    }
+
+    // Prefer target component first if present, otherwise keep recent incidents.
+    const targetComponents = new Set(targetIssue.components);
+    if (targetComponents.size > 0) {
+      return incidents.sort((a, b) => {
+        const aMatch = targetComponents.has(a.component) ? 0 : 1;
+        const bMatch = targetComponents.has(b.component) ? 0 : 1;
+        return aMatch - bMatch;
+      });
+    }
+    return incidents;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchLiveComponentOwners(
+  projectKey: string,
+  targetIssue: JiraIssue
+): Promise<ComponentOwner[]> {
+  try {
+    const safeProjectKey = requireValidProjectKey(projectKey);
+    const response = await API.asApp().requestJira(
+      route`/rest/api/3/project/${safeProjectKey}/components`
+    );
+    if (!response.ok) {
+      return [];
+    }
+    const components = (await response.json()) as JiraComponentResponse[];
+    const targetComponents = new Set(targetIssue.components);
+    const relevant =
+      targetComponents.size > 0
+        ? (components ?? []).filter((c) => targetComponents.has(c.name))
+        : components ?? [];
+
+    const ownerMap = new Map<string, ComponentOwner>();
+    for (const component of relevant) {
+      const accountId = component.lead?.accountId ?? component.leadAccountId;
+      if (!accountId) {
+        continue;
+      }
+      const existing = ownerMap.get(accountId);
+      const displayName =
+        component.lead?.displayName ?? existing?.displayName ?? accountId;
+      if (existing) {
+        if (!existing.components.includes(component.name)) {
+          existing.components.push(component.name);
+        }
+      } else {
+        ownerMap.set(accountId, {
+          accountId,
+          displayName: sanitizeUntrustedText(displayName) as SanitizedText,
+          components: [component.name],
+        });
+      }
+    }
+    return Array.from(ownerMap.values());
+  } catch {
+    return [];
+  }
+}
+
+async function buildLiveGraphContext(
+  issueKey: string
+): Promise<TeamworkGraphContext> {
   const validatedKey = requireValidIssueKey(issueKey);
 
-  // Fetch the target issue
-  const targetResponse = await API.asApp().requestJira(route`/rest/api/3/issue/${validatedKey}`);
-  const targetJson: JiraIssueResponse = await targetResponse.json();
-  const targetIssue = mapJiraIssue(targetJson);
-
-  // Fetch linked/blocking issues via Jira search (current /rest/api/3/search/jql endpoint)
-  // issueKey is validated via requireValidIssueKey above, so safe to interpolate
-  const jql = `issue in linkedIssues(${validatedKey}) OR "Epic Link" = ${validatedKey}`;
-  const searchResponse = await API.asApp().requestJira(
-    route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&maxResults=50`
+  const targetResponse = await API.asApp().requestJira(
+    route`/rest/api/3/issue/${validatedKey}?fields=summary,status,assignee,reporter,components,created,updated,project,issuelinks,labels`
   );
-  const searchJson: JiraSearchResponse = await searchResponse.json();
+  if (!targetResponse.ok) {
+    throw new Error(`Jira issue lookup failed with HTTP ${targetResponse.status}`);
+  }
+  const targetJson = (await targetResponse.json()) as JiraIssueResponse;
+  if (!targetJson?.key || !targetJson.fields?.status) {
+    throw new Error('Jira issue response is missing required fields');
+  }
 
-  const blockers: BlockingIssue[] = searchJson.issues
-    .filter((i) => i.key !== validatedKey)
-    .map((raw) => {
-      const issue = mapJiraIssue({
-        id: raw.id,
-        key: raw.key,
-        fields: {
-          summary: raw.fields.summary,
-          status: raw.fields.status,
-          assignee: raw.fields.assignee ?? null,
-          reporter: null,
-          components: raw.fields.components,
-          created: raw.fields.created,
-          updated: raw.fields.updated,
-        },
-      });
-      return {
-        issue,
-        relationship: issue.statusCategory === 'Done' ? 'isBlockedBy' : 'blocks',
-        direction: issue.statusCategory === 'Done' ? 'downstream' : 'upstream',
-      };
-    });
-
-  // Fetch linked Confluence pages via Confluence search
-  // issueKey is validated; CQL query uses it in a text search with proper escaping
-  const cql = `text ~ "${validatedKey.replace(/"/g, '\\"')}"`;
-  const confluenceResponse = await API.asApp().requestConfluence(
-    route`/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=20`
-  );
-  const confluenceJson: ConfluenceSearchResponse = await confluenceResponse.json();
-  const linkedConfluencePages: ConfluencePage[] = confluenceJson.results.map(
-    mapConfluencePage
+  const now = new Date().toISOString();
+  const targetIssue = mapJiraIssue(
+    targetJson,
+    targetJson.fields.created ?? now,
+    targetJson.fields.updated ?? now
   );
 
-  // Compute context drift
-  const contextDrift: ContextDriftSignal[] = linkedConfluencePages
+  const blockers = mapBlockers(targetJson.fields.issuelinks ?? [], targetIssue);
+
+  const linkedConfluencePages = await fetchLiveConfluencePages(validatedKey);
+  const contextDrift = linkedConfluencePages
     .filter((page) => page.linkedIssueKeys.includes(validatedKey))
-    .map((page) => {
-      const ticketCreated = new Date(targetIssue.created).getTime();
-      const pageModified = new Date(page.lastModified).getTime();
-      const driftDays = Math.floor((pageModified - ticketCreated) / (1000 * 60 * 60 * 24));
-      return {
-        page,
-        ticketCreated: targetIssue.created,
-        pageLastModified: page.lastModified,
-        driftDays,
-        isStale: driftDays > STALE_ADR_AGE_DAYS && page.isAdr,
-      };
-    });
+    .map((page) => computeDrift(page, targetIssue.created));
 
-  // Fetch recent incidents via Teamwork Graph
-  const componentList = targetIssue.components.join(',');
-  const incidentResponse = await API.fetch(
-    `${SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT}/incidents?component=${encodeURIComponent(componentList)}&severity=P1,P2&last=${RECENT_INCIDENT_AGE_DAYS}d`,
-    { method: 'GET' }
-  );
-  const incidentJson = (await incidentResponse.json()) as Array<{
-    key: string;
-    summary: string;
-    severity: 'P1' | 'P2' | 'P3' | 'P4';
-    status: string;
-    component: string;
-    created: string;
-    resolved?: string;
-  }>;
-
-  const recentIncidents: IncidentTicket[] = incidentJson.map((inc) => ({
-    key: inc.key,
-    summary: sanitizeUntrustedText(inc.summary) as unknown as string,
-    severity: inc.severity,
-    status: inc.status,
-    component: sanitizeUntrustedText(inc.component) as unknown as string,
-    created: inc.created,
-    resolved: inc.resolved,
-    url: `${SHIPGUARD_JIRA_BASE_URL}/browse/${inc.key}`,
-  }));
-
-  // Fetch component owners via Teamwork Graph
-  const ownersResponse = await API.fetch(
-    `${SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT}/owners?component=${encodeURIComponent(componentList)}`,
-    { method: 'GET' }
-  );
-  const ownersJson = (await ownersResponse.json()) as Array<{
-    accountId: string;
-    displayName: string;
-    email?: string;
-    components: string[];
-  }>;
-
-  const componentOwners: ComponentOwner[] = ownersJson.map((o) => ({
-    accountId: o.accountId,
-    displayName: sanitizeUntrustedText(o.displayName) as unknown as string,
-    email: o.email,
-    components: o.components.map((c) => sanitizeUntrustedText(c) as unknown as string),
-  }));
+  const recentIncidents = await fetchLiveIncidents(targetIssue);
+  const projectKey = targetJson.fields.project?.key;
+  const componentOwners = projectKey
+    ? await fetchLiveComponentOwners(projectKey, targetIssue)
+    : [];
 
   return {
     targetIssue,

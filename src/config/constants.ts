@@ -8,12 +8,15 @@
 export const SHIPGUARD_USE_MOCK_GRAPH =
   process.env.SHIPGUARD_USE_MOCK_GRAPH === 'true';
 
-export const SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT =
-  process.env.SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT ??
-  'https://api.atlassian.com/teamwork/graph';
-
 export const SHIPGUARD_MCP_BEARER_TOKEN =
   process.env.SHIPGUARD_MCP_BEARER_TOKEN ?? '';
+
+/**
+ * Public webtrigger URL used to render the IDE MCP config snippet.
+ * Optional: falls back to a placeholder when not configured.
+ */
+export const SHIPGUARD_MCP_ENDPOINT_URL =
+  process.env.SHIPGUARD_MCP_ENDPOINT_URL ?? '<YOUR_MCP_WEBTRIGGER_URL>';
 
 export const SHIPGUARD_JIRA_BASE_URL =
   process.env.SHIPGUARD_JIRA_BASE_URL ?? '';

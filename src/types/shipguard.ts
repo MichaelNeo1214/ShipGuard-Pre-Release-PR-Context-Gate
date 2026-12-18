@@ -164,16 +164,18 @@ export interface CreateMitigationSubtaskOutput {
 /* MCP JSON-RPC 2.0 contracts                                               */
 /* ======================================================================== */
 
+export type JsonRpcId = string | number;
+
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
-  id: string | number;
+  id?: JsonRpcId;
   method: string;
   params?: Record<string, unknown>;
 }
 
 export interface JsonRpcSuccessResponse {
   jsonrpc: '2.0';
-  id: string | number;
+  id: JsonRpcId;
   result: unknown;
 }
 
@@ -185,7 +187,7 @@ export interface JsonRpcError {
 
 export interface JsonRpcErrorResponse {
   jsonrpc: '2.0';
-  id: string | number;
+  id: JsonRpcId | null;
   error: JsonRpcError;
 }
 
@@ -212,6 +214,11 @@ export interface McpToolCallParams {
  * Issue number: 1-8 digits.
  */
 export const JIRA_ISSUE_KEY_REGEX = /^[A-Z][A-Z0-9]{1,9}-\d{1,8}$/;
+
+/**
+ * Valid Jira project key: 2-10 uppercase alphanumeric characters starting with a letter.
+ */
+export const JIRA_PROJECT_KEY_REGEX = /^[A-Z][A-Z0-9]{1,9}$/;
 
 /**
  * Atlassian account ID format: 5-128 chars, alphanumeric, colon, underscore, hyphen.
@@ -259,8 +266,7 @@ export interface GetGateAnalysisOutput {
 
 export interface ExecuteMitigationInput {
   parentIssueKey: string;
-  ownerAccountId: string;
-  analysis: GateAnalysisResult;
+  ownerAccountId?: string;
 }
 
 export interface ExecuteMitigationOutput {

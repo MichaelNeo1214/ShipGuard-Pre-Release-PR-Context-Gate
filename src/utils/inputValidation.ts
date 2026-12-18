@@ -7,6 +7,7 @@
 
 import {
   JIRA_ISSUE_KEY_REGEX,
+  JIRA_PROJECT_KEY_REGEX,
   ACCOUNT_ID_REGEX,
   MAX_SUMMARY_LENGTH,
   ValidatedIssueKey,
@@ -29,6 +30,16 @@ const POLLUTED_KEYS = new Set([
  * Sanitizes a parsed JSON object by removing prototype pollution keys
  * recursively. Returns a safe object suitable for use in API calls.
  */
+function sanitizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeValue(item));
+  }
+  if (value !== null && typeof value === 'object') {
+    return sanitizeObject(value as Record<string, unknown>);
+  }
+  return value;
+}
+
 export function sanitizeObject<T extends Record<string, unknown>>(
   obj: T
 ): T {
@@ -41,17 +52,7 @@ export function sanitizeObject<T extends Record<string, unknown>>(
     if (POLLUTED_KEYS.has(key)) {
       continue; // strip prototype pollution keys
     }
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-      result[key] = sanitizeObject(value as Record<string, unknown>);
-    } else if (Array.isArray(value)) {
-      result[key] = value.map((v) =>
-        v !== null && typeof v === 'object'
-          ? sanitizeObject(v as Record<string, unknown>)
-          : v
-      );
-    } else {
-      result[key] = value;
-    }
+    result[key] = sanitizeValue(value);
   }
   return result as T;
 }
@@ -102,16 +103,23 @@ export function validateSummary(
   if (typeof summary !== 'string') {
     return { valid: false, error: 'summary must be a string' };
   }
-  if (summary.length === 0) {
+  const trimmed = summary.trim();
+  if (trimmed.length === 0) {
     return { valid: false, error: 'summary must not be empty' };
   }
-  if (summary.length > MAX_SUMMARY_LENGTH) {
+  if (/[\r\n\t\x00-\x1f\x7f]/.test(trimmed)) {
+    return {
+      valid: false,
+      error: 'summary must be a single line without control characters',
+    };
+  }
+  if (trimmed.length > MAX_SUMMARY_LENGTH) {
     return {
       valid: false,
       error: `summary must not exceed ${MAX_SUMMARY_LENGTH} characters`,
     };
   }
-  return { valid: true, value: summary };
+  return { valid: true, value: trimmed };
 }
 
 /**
@@ -147,4 +155,14 @@ export function requireValidIssueKey(key: unknown): ValidatedIssueKey {
     throw new Error(result.error ?? 'Invalid issue key');
   }
   return result.value;
+}
+
+/**
+ * Validates a Jira project key before interpolating it into REST URLs.
+ */
+export function requireValidProjectKey(key: unknown): string {
+  if (typeof key !== 'string' || !JIRA_PROJECT_KEY_REGEX.test(key)) {
+    throw new Error('Invalid project key');
+  }
+  return key;
 }

@@ -1,6 +1,6 @@
 /**
  * ShipGuard Demo Data Seeder
- * Populates realistic cross-product Teamwork Graph data on the Atlassian site.
+ * Populates realistic cross-product context on a Jira + Confluence site.
  *
  * Required environment variables:
  *   ATLASSIAN_SITE      - https://<subdomain>.atlassian.net
@@ -8,79 +8,113 @@
  *   ATLASSIAN_API_TOKEN - Atlassian API token
  *
  * Optional flag:
- *   --switch-live       - Print the command to switch ShipGuard to live mode
+ *   --switch-live       - Print the commands to switch ShipGuard to live mode
  */
 
-const BASE_URL = process.env.ATLASSIAN_SITE;
-const EMAIL = process.env.ATLASSIAN_EMAIL;
-const API_TOKEN = process.env.ATLASSIAN_API_TOKEN;
+const BASE_URL = (process.env.ATLASSIAN_SITE || '').replace(/\/+$/, '');
+const EMAIL = process.env.ATLASSIAN_EMAIL || '';
+const API_TOKEN = process.env.ATLASSIAN_API_TOKEN || '';
 
 if (!BASE_URL || !EMAIL || !API_TOKEN) {
-  console.error('Missing required env vars: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN');
+  console.error(
+    'Missing required env vars: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN'
+  );
   process.exit(1);
 }
 
 const BASIC_AUTH = Buffer.from(`${EMAIL}:${API_TOKEN}`).toString('base64');
 
+const SPACE_KEY = 'ARCH';
+const PROJECT_KEY = 'PROJ';
+const ADR_TITLE = 'ADR-014: Checkout Service Tokenization';
+const COMPONENT_NAME = 'checkout-core';
+
 async function fetchAtlassian(path, options = {}) {
-  const url = `${BASE_URL}${path}`;
+  const url = path.startsWith('http') ? path : `${BASE_URL}${path}`;
   const response = await fetch(url, {
-    headers: {
-      'Authorization': `Basic ${BASIC_AUTH}`,
-      'Accept': 'application/json',
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
     ...options,
+    headers: {
+      Authorization: `Basic ${BASIC_AUTH}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
   });
-  if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(`API error ${response.status} for ${path}: ${text}`);
+
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
   }
-  return response.json();
+
+  if (!response.ok) {
+    const detail =
+      typeof data === 'string' ? data.slice(0, 300) : JSON.stringify(data).slice(0, 300);
+    const error = new Error(
+      `API error ${response.status} for ${path}: ${detail}`
+    );
+    error.status = response.status;
+    throw error;
+  }
+
+  return data;
 }
 
 /* ======================================================================== */
-/* Step 1: Create Confluence Space ARCH                                     */
+/* Step 1: Confluence space ARCH                                            */
 /* ======================================================================== */
 
-async function createConfluenceSpace() {
+async function ensureConfluenceSpace() {
   try {
-    const existing = await fetchAtlassian('/wiki/rest/api/space/ARCH');
-    console.log(`Confluence space ARCH already exists (key: ${existing.key})`);
+    const existing = await fetchAtlassian(`/wiki/rest/api/space/${SPACE_KEY}`);
+    console.log(`Confluence space ${SPACE_KEY} already exists (id: ${existing.id})`);
     return existing;
   } catch (err) {
-    if ((err as Error).message.includes('404')) {
-      const space = await fetchAtlassian('/wiki/rest/api/space', {
-        method: 'POST',
-        body: JSON.stringify({
-          key: 'ARCH',
-          name: 'Architecture',
-          description: {
-            type: 'doc',
-            version: 1,
-            content: [
-              {
-                type: 'paragraph',
-                content: [{ type: 'text', text: 'Architecture Decision Records and runbooks for ShipGuard demo.' }],
-              },
-            ],
-          },
-        }),
-      });
-      console.log(`Confluence space ARCH created (key: ${space.key})`);
-      return space;
+    if (err?.status !== 404) {
+      throw err;
     }
-    throw err;
   }
+
+  const space = await fetchAtlassian('/wiki/rest/api/space', {
+    method: 'POST',
+    body: JSON.stringify({
+      key: SPACE_KEY,
+      name: 'Architecture',
+      description: {
+        plain: {
+          value: 'Architecture Decision Records and runbooks for ShipGuard demo.',
+          representation: 'plain',
+        },
+      },
+    }),
+  });
+  console.log(`Confluence space ${space.key} created`);
+  return space;
 }
 
 /* ======================================================================== */
-/* Step 2: Create Confluence ADR page                                       */
+/* Step 2: Confluence ADR page                                              */
 /* ======================================================================== */
 
-async function createConfluenceADR(spaceKey) {
-  const title = 'ADR-014: Checkout Service Tokenization';
+async function ensureConfluenceAdr() {
+  const cql = `space = "${SPACE_KEY}" AND title = "${ADR_TITLE.replace(/"/g, '\\"')}"`;
+  try {
+    const search = await fetchAtlassian(
+      `/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=1`
+    );
+    if (search?.results?.length > 0) {
+      const page = search.results[0];
+      console.log(`Confluence ADR page already exists (id: ${page.id})`);
+      return page;
+    }
+  } catch {
+    // Search may return no results for a brand-new space; create the page below.
+  }
+
   const body = `
 <h2>Architecture Decision Record - ADR-014</h2>
 <p><strong>Title:</strong> Checkout Service Tokenization</p>
@@ -89,33 +123,18 @@ async function createConfluenceADR(spaceKey) {
 <h3>Context</h3>
 <p>The checkout service needs to tokenize payment credentials to reduce PCI DSS scope.</p>
 <h3>Decision</h3>
-<p>Use Stripe Payment Elements with client-side tokenization. All sensitive card data is handled by Stripe, never touching our servers.</p>
+<p>Use Stripe Payment Elements with client-side tokenization. All sensitive card data is handled by Stripe and never touches our servers.</p>
 <h3>Consequences</h3>
-<p>Positive: Reduced compliance scope, improved security.</p>
-<p>Negative: Dependency on Stripe SDK, vendor lock-in.</p>
+<p>Positive: reduced compliance scope and improved security.</p>
+<p>Negative: Stripe SDK dependency and vendor lock-in.</p>
 `.trim();
-
-  // Check if page already exists
-  try {
-    const search = await fetchAtlassian(`/wiki/rest/api/content/search?cql=space=${spaceKey} AND title="${encodeURIComponent(title)}"`);
-    if (search.results && search.results.length > 0) {
-      const page = search.results[0];
-      console.log(`Confluence ADR page already exists (id: ${page.id})`);
-      return page;
-    }
-  } catch {
-    // Search may fail if no pages exist yet, continue to create
-  }
-
-  // Get space ID first (space key alone isn't enough for parent ID)
-  const space = await fetchAtlassian(`/wiki/rest/api/space/${spaceKey}`);
 
   const page = await fetchAtlassian('/wiki/rest/api/content', {
     method: 'POST',
     body: JSON.stringify({
       type: 'page',
-      title,
-      space: { id: space.id },
+      title: ADR_TITLE,
+      space: { key: SPACE_KEY },
       body: {
         storage: {
           value: body,
@@ -124,44 +143,106 @@ async function createConfluenceADR(spaceKey) {
       },
     }),
   });
-
-  const pageUrl = `${BASE_URL}/wiki/spaces/${spaceKey}/pages/${page.id}`;
-  console.log(`Confluence ADR page created: "${title}" (id: ${page.id}, url: ${pageUrl})`);
-  return { ...page, _links: { base: BASE_URL, webui: `/wiki/spaces/${spaceKey}/pages/${page.id}` } };
+  console.log(`Confluence ADR page created (id: ${page.id})`);
+  return page;
 }
 
 /* ======================================================================== */
-/* Step 3: Create Jira project PROJ                                         */
+/* Step 3: Jira project, component, issue types                             */
 /* ======================================================================== */
 
-async function createJiraProject() {
+async function ensureJiraProject(accountId) {
   try {
-    const project = await fetchAtlassian('/rest/api/3/project/PROJ');
-    console.log(`Jira project PROJ already exists (id: ${project.id})`);
-    return project;
+    const existing = await fetchAtlassian(`/rest/api/3/project/${PROJECT_KEY}`);
+    console.log(`Jira project ${PROJECT_KEY} already exists (id: ${existing.id})`);
+    return existing;
   } catch (err) {
-    if ((err as Error).message.includes('404')) {
-      const project = await fetchAtlassian('/rest/api/3/project', {
-        method: 'POST',
-        body: JSON.stringify({
-          key: 'PROJ',
-          name: 'ShipGuard Demo Project',
-          projectTypeKey: 'software',
-          leadAccountId: EMAIL,
-        }),
-      });
-      console.log(`Jira project PROJ created (id: ${project.id})`);
-      return project;
+    if (err?.status !== 404) {
+      throw err;
     }
-    throw err;
+  }
+
+  const project = await fetchAtlassian('/rest/api/3/project', {
+    method: 'POST',
+    body: JSON.stringify({
+      key: PROJECT_KEY,
+      name: 'ShipGuard Demo Project',
+      projectTypeKey: 'software',
+      leadAccountId: accountId,
+    }),
+  });
+  console.log(`Jira project ${project.key} created (id: ${project.id})`);
+  return project;
+}
+
+async function ensureComponent(project, accountId) {
+  try {
+    const components = await fetchAtlassian(
+      `/rest/api/3/project/${PROJECT_KEY}/components`
+    );
+    const existing = (components || []).find((c) => c.name === COMPONENT_NAME);
+    if (existing) {
+      console.log(`Jira component ${COMPONENT_NAME} already exists (id: ${existing.id})`);
+      return existing;
+    }
+  } catch {
+    // Continue and attempt creation if lookup failed.
+  }
+
+  try {
+    const created = await fetchAtlassian('/rest/api/3/component', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: COMPONENT_NAME,
+        description: 'Checkout service release component for ShipGuard demo.',
+        leadAccountId: accountId,
+        project: project.id,
+      }),
+    });
+    console.log(`Jira component ${COMPONENT_NAME} created (id: ${created.id})`);
+    return created;
+  } catch (err) {
+    console.warn(
+      `Could not create component ${COMPONENT_NAME}; continuing without it: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+    return null;
   }
 }
 
+function pickIssueType(project, preferredNames) {
+  const issueTypes = (project.issueTypes || []).filter((it) => !it.subtask);
+  for (const name of preferredNames) {
+    const found = issueTypes.find((it) => it.name === name);
+    if (found) {
+      return found;
+    }
+  }
+  if (issueTypes.length === 0) {
+    throw new Error(`Project ${PROJECT_KEY} has no non-subtask issue types`);
+  }
+  return issueTypes[0];
+}
+
 /* ======================================================================== */
-/* Step 4: Create Jira issues                                               */
+/* Step 4: Idempotent Jira issue creation and linking                       */
 /* ======================================================================== */
 
-async function createJiraIssue(fields) {
+async function findIssueBySummary(summary) {
+  const jql = `project = ${PROJECT_KEY} AND summary ~ "${summary.replace(/"/g, '\\"')}"`;
+  const data = await fetchAtlassian(
+    `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=summary&maxResults=10`
+  );
+  return (data.issues || []).find((issue) => issue.fields.summary === summary);
+}
+
+async function ensureJiraIssue(fields) {
+  const existing = await findIssueBySummary(fields.summary);
+  if (existing) {
+    console.log(`Jira issue already exists: ${existing.key} - ${fields.summary}`);
+    return existing;
+  }
   const issue = await fetchAtlassian('/rest/api/3/issue', {
     method: 'POST',
     body: JSON.stringify({ fields }),
@@ -170,22 +251,56 @@ async function createJiraIssue(fields) {
   return issue;
 }
 
-function linkIssues(issueId, linkType, destinationIssueId) {
-  return fetchAtlassian(`/rest/api/3/issueLink`, {
+async function transitionIfPossible(issueKey, targetStatusName) {
+  try {
+    const data = await fetchAtlassian(
+      `/rest/api/3/issue/${issueKey}/transitions`
+    );
+    const target = (data.transitions || []).find(
+      (t) =>
+        t.name?.toLowerCase() === targetStatusName.toLowerCase() ||
+        t.to?.name?.toLowerCase() === targetStatusName.toLowerCase()
+    );
+    if (!target) {
+      return;
+    }
+    await fetchAtlassian(`/rest/api/3/issue/${issueKey}/transitions`, {
+      method: 'POST',
+      body: JSON.stringify({ transition: { id: target.id } }),
+    });
+  } catch {
+    // Workflow transitions differ by project; leave the issue in its default status.
+  }
+}
+
+async function ensureBlocksLink(blockingIssue, targetIssue) {
+  try {
+    const target = await fetchAtlassian(
+      `/rest/api/3/issue/${targetIssue.key}?fields=issuelinks`
+    );
+    const alreadyLinked = (target?.fields?.issuelinks || []).some(
+      (link) =>
+        link.inwardIssue?.key === blockingIssue.key ||
+        link.outwardIssue?.key === blockingIssue.key
+    );
+    if (alreadyLinked) {
+      console.log(`${blockingIssue.key} already links to ${targetIssue.key}`);
+      return;
+    }
+  } catch {
+    // Fall through and attempt to create the link.
+  }
+
+  // "Blocks" outward description is "blocks": blocker is outward, target is inward.
+  await fetchAtlassian('/rest/api/3/issueLink', {
     method: 'POST',
     body: JSON.stringify({
-      type: { name: linkType },
-      inwardIssue: { id: issueId },
-      outwardIssue: { id: destinationIssueId },
-      comment: {
-        body: {
-          type: 'doc',
-          version: 1,
-          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Linked by ShipGuard demo seeder' }] }],
-        },
-      },
+      type: { name: 'Blocks' },
+      outwardIssue: { id: blockingIssue.id },
+      inwardIssue: { id: targetIssue.id },
     }),
   });
+  console.log(`Linked ${blockingIssue.key} as blocking ${targetIssue.key}`);
 }
 
 /* ======================================================================== */
@@ -195,88 +310,125 @@ function linkIssues(issueId, linkType, destinationIssueId) {
 async function main() {
   console.log('=== ShipGuard Demo Data Seeder ===\n');
 
-  // 1. Confluence Space
-  const space = await createConfluenceSpace();
+  const myself = await fetchAtlassian('/rest/api/3/myself');
+  if (!myself?.accountId) {
+    throw new Error('Could not resolve the Atlassian account ID via /myself');
+  }
+  console.log(`Authenticated as ${myself.displayName || 'Atlassian user'}`);
 
-  // 2. Confluence ADR Page
-  const adrPage = await createConfluenceADR(space.key);
+  const space = await ensureConfluenceSpace();
+  const adrPage = await ensureConfluenceAdr();
   const adrUrl = `${BASE_URL}/wiki/spaces/${space.key}/pages/${adrPage.id}`;
 
-  // 3. Jira Project
-  const project = await createJiraProject();
+  const project = await ensureJiraProject(myself.accountId);
+  const component = await ensureComponent(project, myself.accountId);
+  const storyType = pickIssueType(project, ['Story', 'Task']);
+  const taskType = pickIssueType(project, ['Task', 'Story']);
 
-  // 4. Upstream blocking issue (PROJ-100)
-  const blockingIssue = await createJiraIssue({
-    project: { key: 'PROJ' },
+  const componentFields = component ? { components: [{ id: component.id }] } : {};
+
+  const blockingIssue = await ensureJiraIssue({
+    project: { key: PROJECT_KEY },
     summary: 'Migrate Auth Token Signing Key',
-    issuetype: { name: 'Task' },
-    description: {
-      type: 'doc',
-      version: 1,
-      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Rotate and migrate the JWT signing key used by the auth service. This blocks the checkout service release.' }] }],
-    },
-  });
-
-  // Set status to In Progress by transitioning
-  try {
-    await fetchAtlassian(`/rest/api/3/issue/${blockingIssue.id}/transitions`, {
-      method: 'POST',
-      body: JSON.stringify({ transition: { id: '31' } }), // Common "In Progress" transition ID
-    });
-  } catch {
-    // Transition may fail if workflow doesn't have that ID; ignore
-  }
-
-  // 5. Recent P1 incident (PROJ-99)
-  const incidentIssue = await createJiraIssue({
-    project: { key: 'PROJ' },
-    summary: 'P1 Checkout Latency & Timeout Incident',
-    issuetype: { name: 'Incident' },
-    labels: ['severity-p1', 'component-checkout-core'],
-    description: {
-      type: 'doc',
-      version: 1,
-      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'P1 incident: checkout service experiencing high latency and timeouts. Root cause: connection pool exhaustion.' }] }],
-    },
-  });
-
-  // 6. Target release candidate issue (PROJ-101) blocked by PROJ-100, referencing ADR
-  const targetIssue = await createJiraIssue({
-    project: { key: 'PROJ' },
-    summary: 'Ship Checkout Service v2.4 to Production',
-    issuetype: { name: 'Story' },
-    labels: ['component-checkout-core'],
+    issuetype: { id: taskType.id },
+    labels: ['shipguard-blocker'],
+    ...componentFields,
     description: {
       type: 'doc',
       version: 1,
       content: [
-        { type: 'paragraph', content: [{ type: 'text', text: 'Release checkout service v2.4 to production. Depends on PROJ-100 (auth token key migration).' }] },
-        { type: 'paragraph', content: [{ type: 'text', text: `Architecture Decision Record: ${adrUrl}` }] },
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'Rotate and migrate the JWT signing key used by the checkout service. This blocks the checkout service release.',
+            },
+          ],
+        },
+      ],
+    },
+  });
+  await transitionIfPossible(blockingIssue.key, 'In Progress');
+
+  const incidentIssue = await ensureJiraIssue({
+    project: { key: PROJECT_KEY },
+    summary: 'P1 Checkout Latency & Timeout Incident',
+    issuetype: { id: taskType.id },
+    labels: ['shipguard-incident', 'severity-p1', 'component-checkout-core'],
+    ...componentFields,
+    description: {
+      type: 'doc',
+      version: 1,
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'P1 incident: checkout service experienced high latency and timeouts. Root cause: connection pool exhaustion.',
+            },
+          ],
+        },
       ],
     },
   });
 
-  // Link target issue as blocked by PROJ-100
-  await linkIssues(blockingIssue.id, 'Blocks', targetIssue.id);
-  console.log(`Linked ${blockingIssue.key} as blocking ${targetIssue.key}`);
+  const targetIssue = await ensureJiraIssue({
+    project: { key: PROJECT_KEY },
+    summary: 'Ship Checkout Service v2.4 to Production',
+    issuetype: { id: storyType.id },
+    labels: ['shipguard-release'],
+    ...componentFields,
+    description: {
+      type: 'doc',
+      version: 1,
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'Release checkout service v2.4 to production. Depends on PROJ-100 (auth token key migration).',
+            },
+          ],
+        },
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: `Architecture Decision Record: ${adrUrl}`,
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  await ensureBlocksLink(blockingIssue, targetIssue);
 
   console.log('\n=== Demo Data Seeded ===');
-  console.log(`Confluence Space: ARCH (${BASE_URL}/wiki/spaces/ARCH)`);
+  console.log(`Confluence Space: ${SPACE_KEY} (${BASE_URL}/wiki/spaces/${SPACE_KEY})`);
   console.log(`Confluence ADR: ${adrUrl}`);
-  console.log(`Jira Project: PROJ`);
+  console.log(`Jira Project: ${PROJECT_KEY}`);
   console.log(`Blocking Issue: ${blockingIssue.key} - Migrate Auth Token Signing Key`);
-  console.log(`P1 Incident: ${incidentIssue.key} - P1 Checkout Latency & Timeout Incident`);
-  console.log(`Target Issue: ${targetIssue.key} - Ship Checkout Service v2.4 to Production`);
-  console.log(`\nLink: ${blockingIssue.key} Blocks ${targetIssue.key}`);
+  console.log(
+    `P1 Incident: ${incidentIssue.key} - P1 Checkout Latency & Timeout Incident`
+  );
+  console.log(
+    `Target Issue: ${targetIssue.key} - Ship Checkout Service v2.4 to Production`
+  );
+  console.log(`Link: ${blockingIssue.key} Blocks ${targetIssue.key}`);
 
   if (process.argv.includes('--switch-live')) {
     console.log('\n=== Switch to Live Mode ===');
-    console.log(`forge variables set -e development SHIPGUARD_USE_MOCK_GRAPH false`);
-    console.log(`forge deploy -e development`);
+    console.log('forge variables set -e development SHIPGUARD_USE_MOCK_GRAPH false');
+    console.log('forge deploy -e development');
   }
 }
 
 main().catch((err) => {
-  console.error('Seeder failed:', err);
+  console.error('Seeder failed:', err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

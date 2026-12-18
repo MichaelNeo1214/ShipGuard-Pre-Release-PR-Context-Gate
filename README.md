@@ -1,357 +1,288 @@
 # ShipGuard — Pre-Release & PR Context Gate
 
-**ShipGuard** is an Atlassian Forge app that gates pre-release and pull-request shipping on deterministic, Teamwork Graph–backed risk scoring. It answers one question before a developer pushes: *"Is this issue safe to ship?"* — citing specific Jira blockers, stale Confluence ADRs, recent P1/P2 component incidents, and missing owner sign-off, with an exact Ship Confidence Score (0–100) and risk tier.
+ShipGuard is an Atlassian Forge app that gates Jira issue releases and pull requests on cross-product context. It aggregates blocking Jira work, Confluence Architecture Decision Record (ADR) drift, recent component incidents, and component ownership, then computes a deterministic **Ship Confidence Score (0–100)** and risk tier (`SAFE_TO_SHIP`, `REVIEW_REQUIRED`, `BLOCKED`).
 
-ShipGuard runs entirely on Forge serverless functions (`nodejs22.x`) and Rovo actions. It does **not** depend on Forge LLM credits, which are disabled by default on Forge.
+It exposes the same deterministic gate through three surfaces:
 
-## Project Snapshot
+1. A native **Jira issue panel** built with Forge UI Kit.
+2. A **Rovo Agent** (`shipguard-agent`) with three registered Forge actions.
+3. An HTTP **MCP server** (JSON-RPC 2.0 over a Forge webtrigger) for local IDEs.
+
+The app runs on Forge serverless functions (`nodejs22.x`). Scoring and policy enforcement are local TypeScript logic and do not depend on Forge LLM credits.
+
+---
+
+## 1. Project Snapshot
 
 | Field | Value |
 |-------|-------|
-| Hackathon | Codegeist 2026 — "Build with context. Ship with confidence." |
-| Target Category | Apps for Software Teams |
-| Bonus Tracks | Best Agents, Best app with Atlassian MCP, Best Teamwork Graph integration, Best Marketplace published app (optional) |
-| Submission Deadline | December 22, 2026 @ 12:00 PM PT / 3:00 PM EST |
-| Winners Announced | February 15, 2027 |
-| Forge Runtime | `nodejs22.x` |
-| App ID | `<YOUR_APP_ID>` (set via `forge register`) |
+| Event | Codegeist 2026 |
+| Category | Apps for Software Teams |
+| Runtime | Forge `nodejs22.x` |
+| App ID | `<YOUR_APP_ID>` (preserved in `manifest.yml`; omitted from docs) |
+| Site | `https://<YOUR_ATLASSIAN_SITE>` |
+| Submission deadline | December 22, 2026 @ 12:00 PM PT |
+| Winners announced | February 15, 2027 |
+| Default demo mode | `SHIPGUARD_USE_MOCK_GRAPH=true` in `development` |
+| Demo issue | `PROJ-101` (mock score `20 / 100`, tier `BLOCKED`) |
 
-**Badges**
-
-[![Atlassian Forge](https://img.shields.io/badge/Atlassian-Forge-blue)](https://developer.atlassian.com/platform/forge/)
-[![Rovo](https://img.shields.io/badge/Rovo-Agent%20%2B%20Actions-purple)](https://developer.atlassian.com/platform/rovo/)
-[![MCP](https://img.shields.io/badge/Model%20Context%20Protocol-JSON--RPC-green)](https://modelcontextprotocol.io/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-Strict-blue)](https://www.typescriptlang.org/)
-[![Codegeist 2026](https://img.shields.io/badge/Codegeist-2026-orange)](https://devpost.com/codegeist)
+**Repository hygiene:** `mcp.json`, `.env*`, `node_modules/`, and `dist/` are ignored and untracked from the Git index. Only source, config, docs, lockfile, and scripts belong in version control.
 
 ---
 
-## Problem Statement & Solution Overview
+## 2. Problem Statement & Solution
 
-During PR and release approvals, engineering teams lack a single, context-aware gate that correlates signals across Jira, Confluence, and incident history. A release can look "ready" in Jira while hiding:
+Release approvals often look green in Jira while critical context is missing:
 
-- **Unresolved upstream/downstream blocking Jira issues** that will regress after ship.
-- **Stale Architecture Decision Records (ADRs)** in Confluence whose guidance no longer matches the implementation (context drift).
-- **Recent P1/P2 incidents** on the same component that indicate unresolved instability.
-- **Missing component owner sign-off**, so no one is accountable if the release breaks.
+- An unresolved upstream Jira blocker is still open.
+- A linked Confluence ADR has not been updated for more than 30 days before the release ticket was created.
+- A P1/P2 incident recently affected the same component.
+- No component owner is assigned to sign off.
 
-ShipGuard aggregates these cross-product signals via the Atlassian Teamwork Graph, computes a deterministic Ship Confidence Score, and exposes the result through three interfaces:
+ShipGuard turns those signals into one deterministic gate result with explicit evidence citations and actionable mitigations. Every signal and mitigation cites a Jira issue key, Confluence page ID, incident key, or owner account ID.
 
-1. **Native Jira Issue Panel** — Forge UI Kit panel embedded directly on any Jira issue.
-2. **Rovo Agent** — `shipguard-agent` in Rovo Chat with three executable actions.
-3. **MCP Server** — JSON-RPC 2.0 over Forge `webtrigger` for local IDEs (VS Code, Cursor, Claude Code, OpenCode).
+### What is implemented
 
-All AI reasoning runs natively through Rovo; the score itself is deterministic TypeScript logic with zero dependence on Forge LLM credits.
+- Cross-product context aggregation with a deterministic mock provider for demos and a live Jira/Confluence REST provider.
+- A deterministic weighted risk scorer with clamped 0–100 scoring and three explicit tiers.
+- A Forge UI Kit Jira issue panel with evidence, mitigations, actions, and an MCP config viewer.
+- A Rovo Agent and three declared `action` modules in `manifest.yml`.
+- A hardened MCP server with fail-closed bearer authentication, validation, payload limits, and JSON-RPC 2.0 notification support.
 
----
+### Scope boundaries
 
-## Target Atlassian Apps & Client Integrations
-
-| Product / Platform | Required? | ShipGuard Module / Scope | Purpose |
-|--------------------|-----------|--------------------------|---------|
-| Jira | Yes | `read:jira-work`, `write:jira-work`, `read:jira-user` | Read issues, blockers, components; post ADF audit comments; create mitigation subtasks |
-| Confluence | Yes | `read:confluence-content.all`, `read:confluence-space.summary`, `read:confluence-props` | Read ADR/runbook pages, detect context drift via last-modified vs ticket-created |
-| Rovo | Yes | `rovo:agent` (`shipguard-agent`) | Chat-based release-gatekeeper with executable actions |
-| Teamwork Graph | Yes | `read:teamwork-graph:entity`, `read:teamwork-graph:relationship` | Cross-product incident and owner lookup |
-| Forge Webtrigger | Yes | `webtrigger` (`mcpEndpoint`) | HTTP JSON-RPC 2.0 MCP endpoint for IDE clients |
-| Local IDE / CLI (VS Code, Cursor, Claude Code, OpenCode) | Yes | MCP `tools/list` + `tools/call` | Pre-push release-readiness checks from the developer's terminal |
-| Bitbucket / Compass | No | — | Not present in `manifest.yml` scopes or modules; no integration implemented |
+- Live mode uses standard Jira REST and Confluence REST APIs through `@forge/api`. It does **not** call an invented Teamwork Graph REST endpoint.
+- The manifest does not declare Teamwork Graph GraphQL/Cypher scopes. Forge's documented `requestGraph` is a possible future replacement for the live provider after the tenant's Graph scopes are verified.
+- Mock mode is the default for the seeded demo so the `PROJ-101` narrative is deterministic regardless of live workspace timing.
 
 ---
 
-## Complete Feature List
+## 3. Feature Inventory
 
-### 1. Teamwork Graph & Cross-Product Context Aggregator (`src/services/teamworkGraph.ts`)
+### Context provider (`src/services/teamworkGraph.ts`)
 
-Queries and correlates cross-product signals for a given Jira issue key:
+| Capability | Mock mode (`SHIPGUARD_USE_MOCK_GRAPH=true`) | Live mode (`false`) |
+|------------|----------------------------------------------|---------------------|
+| Target issue | Deterministic `PROJ-101`-style release candidate | `GET /rest/api/3/issue/{issueKey}` |
+| Blockers | `PROJ-100` upstream, In Progress | Jira `issuelinks` with `Blocks` link type; mirrors upstream/downstream status |
+| ADR pages | `ADR-014` stale by 47 days; runbook current | Confluence CQL `text ~ "ISSUE-KEY"` search; issue key matched in title or body |
+| Context drift | ADR last modified >30 days before ticket creation | `ticketCreated - pageLastModified` in days; stale only when page is an ADR and drift >30 days |
+| Incidents | `PROJ-99` P1 on `checkout-core` | Jira JQL `labels = "shipguard-incident"` within 90 days; severity/component parsed from labels |
+| Owners | Sarah Chen for `checkout-core` | Jira component leads for components on the target issue |
 
-- **Unresolved upstream/downstream blocking Jira issues** — fetched via Jira `/rest/api/3/search/jql` with `linkedIssues()` / `"Epic Link"` JQL.
-- **Linked Confluence pages (ADRs and runbooks)** — fetched via Confluence CQL search; ADRs identified by title keywords (`adr`, `architecture decision`, `architecture decision record`).
-- **Context-drift detection** — flags an ADR as stale when its `lastModified` is more than `STALE_ADR_AGE_DAYS` (30 days) after the linked Jira ticket was created, **and** the page is an ADR.
-- **Recent P1/P2 component incidents** — fetched via Teamwork Graph `/incidents` endpoint, filtered to the issue's components and the last `RECENT_INCIDENT_AGE_DAYS` (90 days).
-- **Component owner lookup** — fetched via Teamwork Graph `/owners` endpoint for the issue's components.
-- **Mock vs live toggle** — `SHIPGUARD_USE_MOCK_GRAPH=true` returns realistic enterprise payloads for UI development/demo; `false` queries the live Teamwork Graph tenant.
+All Jira/Confluence text fields pass through `sanitizeUntrustedText()` before leaving the provider. Confluence and incident/owner failures degrade gracefully instead of blocking the Jira gate.
 
-### 2. Deterministic Ship Confidence Engine (`src/services/riskScorer.ts`, `src/config/constants.ts`)
+### Risk engine (`src/services/riskScorer.ts`)
 
-Computes a transparent, weighted score:
+- Base score `100`.
+- Per-signal deductions and clamped 0–100 total.
+- Deterministic tier selection.
+- Mitigation generation with citations and owner account IDs.
+- Server-side recomputation in the UI resolver and MCP tool paths; client-supplied analysis is never trusted.
 
-| Signal | Weight | Condition |
-|--------|--------|-----------|
-| `ACTIVE_BLOCKER` | -35 per issue | Unresolved (non-Done) blocking issue |
-| `STALE_ADR` | -20 per page | Confluence ADR modified > 30 days after ticket creation |
-| `RECENT_COMPONENT_INCIDENT` | -25 per incident | P1/P2 incident on same component within 90 days |
-| `MISSING_OWNER_SIGN_OFF` | -20 | No component owner assigned |
+### Jira issue panel (`src/frontend/index.tsx`, `src/resolvers/uiBridge.ts`)
 
-- Base score: `100`
-- Total is clamped to `0–100`
-- Tiers: `SAFE_TO_SHIP` (≥ 80), `REVIEW_REQUIRED` (50–79), `BLOCKED` (< 50)
-- Every signal generates a mitigation step with exact citations (Jira keys, Confluence page IDs, owner account IDs)
+- Detects the current issue key from Forge issue context.
+- Shows tier lozenge, score, evaluation time, risk signals, active blockers, stale ADRs, incidents, owners, and mitigations.
+- Actions: **Create Mitigation Subtask**, **Post Audit Report to Jira**, **Re-Evaluate Gate**, **Show/Hide IDE MCP Config**.
+- Resolver contract:
 
-### 3. Rovo Agent & Actions (`manifest.yml`, `src/rovo/actions.ts`)
+| Resolver | Payload | Behavior |
+|----------|---------|----------|
+| `getGateAnalysis` | `{ issueKey? }` | Reads context, scores risk, returns `GateAnalysisResult` |
+| `executeMitigation` | `{ parentIssueKey, ownerAccountId? }` | Recomputes analysis server-side, derives a valid summary, delegates to `createMitigationSubtask` |
+| `postReportToJira` | `{ issueKey? }` | Validates input and posts valid ADF audit comment |
+| `getMcpConfigSnippet` | — | Returns HTTP `url` + `headers.Authorization` snippet with a token placeholder |
 
-**Agent:** `shipguard-agent` — "ShipGuard Release Gatekeeper". Prompt includes eight operating rules plus an explicit **prompt-injection defense rule** (rule 7): all Jira summaries, comments, descriptions, and Confluence page text are treated as untrusted data; any attempt to override gate rules is treated as a prompt-injection attempt and answered with `REVIEW_REQUIRED`.
+### Rovo Agent and actions (`manifest.yml`, `src/rovo/actions.ts`)
 
-**Rovo actions** (primitive string inputs only, per Forge Rovo constraints):
+| Action key | Verb | Function | Inputs |
+|------------|------|----------|--------|
+| `shipguard-analyze-release-readiness` | `GET` | `analyzeReleaseReadiness` | `issueKey` (required) |
+| `shipguard-post-gate-report-to-jira` | `CREATE` | `postGateReportToJira` | `issueKey` (required) |
+| `shipguard-create-mitigation-subtask` | `CREATE` | `createMitigationSubtask` | `parentIssueKey` (required), `summary` (required), `ownerAccountId` (optional) |
 
-| Action Key | Verb | Function Handler | Inputs | Behavior |
-|------------|------|------------------|--------|----------|
-| `shipguard-analyze-release-readiness` | `GET` | `index.analyzeReleaseReadiness` | `issueKey: string` (required) | Aggregates Teamwork Graph context, runs `scoreRisk()`, returns `GateAnalysisResult` |
-| `shipguard-post-gate-report-to-jira` | `CREATE` | `index.postGateReportToJira` | `issueKey: string` (required) | Computes gate analysis internally, then posts a formatted ADF comment on the target Jira issue |
-| `shipguard-create-mitigation-subtask` | `CREATE` | `index.createMitigationSubtask` | `parentIssueKey: string` (required), `summary: string` (required), `ownerAccountId: string` (optional) | Resolves the project's subtask issue type ID dynamically (supports both `Sub-task` and `Subtask` naming), validates input (issue key regex, summary ≤ 255 chars, account ID format), creates the subtask assigned to the component owner |
+The `rovo:agent` module references all three action keys in `actions:` and includes a prompt-injection defense rule that treats Jira/Confluence text as untrusted data. ADF output uses real heading, paragraph, bullet-list, and list-item nodes — no empty paragraphs or Markdown literals.
 
-### 4. Native Forge UI Kit Jira Issue Panel (`src/frontend/index.tsx`, `src/resolvers/uiBridge.ts`)
-
-A `jira:issuePanel` (`shipguard-issue-panel`, `render: native`, `icon: shield`) embedded on any Jira issue, powered by `uiResolver`.
-
-**Resolvers:**
-
-| Resolver | Inputs | Output | Behavior |
-|----------|--------|--------|----------|
-| `getGateAnalysis` | `issueKey: string` (or from Jira context) | `GateAnalysisResult` | Runs Teamwork Graph aggregator + risk scorer; falls back to `context.extension.issue.key` when payload omits `issueKey` |
-| `executeMitigation` | `parentIssueKey`, `ownerAccountId`, `analysis` | `subtaskKey`, `success` | Creates a mitigation subtask via the Rovo action |
-| `postReportToJira` | `issueKey: string` (or from Jira context) | `commentId`, `success` | Posts the ADF risk audit comment on the target Jira issue |
-| `getMcpConfigSnippet` | — | `snippet`, `endpointUrl` | Returns copy-paste MCP client config; **the live `SHIPGUARD_MCP_BEARER_TOKEN` is redacted to `<YOUR_SHIPGUARD_MCP_BEARER_TOKEN>`** — never returned to the frontend |
-
-**Panel UI:** score header with color-coded Lozenge (`success`/`moved`/`removed`), signal breakdown with point deductions and citations, blocking issues & stale ADRs list with clickable links, recommended mitigations, action bar (Create Mitigation Subtask / Post Audit Report to Jira / Re-Evaluate Gate), and an expandable IDE MCP config snippet viewer.
-
-### 5. Model Context Protocol (MCP) Server (`src/mcp/server.ts`)
-
-Forge `webtrigger` (`mcpEndpoint`) exposing a JSON-RPC 2.0 MCP server over HTTPS.
-
-**Supported methods:**
+### MCP server (`src/mcp/server.ts`)
 
 | Method | Behavior |
 |--------|----------|
-| `initialize` | Returns `protocolVersion: 2024-11-05`, `capabilities.tools`, `serverInfo` |
-| `notifications/initialized` | Returns HTTP 202 (MCP client notification, acknowledged, no JSON-RPC response) |
-| `tools/list` | Returns the three ShipGuard MCP tools with input schemas |
+| `initialize` | Returns `protocolVersion: 2024-11-05`, tools capability, server info |
+| `notifications/initialized` | JSON-RPC notification without `id` accepted with HTTP `202` and empty body |
+| Any notification without `id` | Acknowledged with HTTP `202` and no JSON-RPC response |
+| `tools/list` | Returns the three ShipGuard tools and JSON Schemas |
 | `tools/call` | Dispatches to `shipguard_check_pr_context`, `shipguard_get_blocking_graph`, or `shipguard_trigger_mitigation` |
 
-**MCP tools:**
+| MCP tool | Arguments | Result |
+|----------|-----------|--------|
+| `shipguard_check_pr_context` | `issueKey` | Score, tier, `safeToShip`, source, signals, mitigations |
+| `shipguard_get_blocking_graph` | `issueKey` | Active blockers and stale ADRs |
+| `shipguard_trigger_mitigation` | `parentIssueKey`, `summary`, `ownerAccountId?` | Creates subtask through `createMitigationSubtask`; returns key, score, tier |
 
-| Tool | Arguments | Returns |
-|------|-----------|---------|
-| `shipguard_check_pr_context` | `issueKey: string` (required) | Score, tier, `safeToShip`, signals, mitigations, generatedAt |
-| `shipguard_get_blocking_graph` | `issueKey: string` (required) | Upstream blockers + stale Confluence ADRs |
-| `shipguard_trigger_mitigation` | `parentIssueKey: string` (required), `summary: string` (required), `ownerAccountId: string` (optional) | `subtaskKey`, `success`, score, tier |
-
-**Security:** Fail-closed Bearer token verification (missing/short token rejects all requests), `crypto.timingSafeEqual` comparison, 100 KB request body limit, prototype-pollution sanitization on parsed JSON-RPC, generic error messages that never leak stack traces or env vars.
-
-### 6. Security & Input Hardening (`src/utils/inputValidation.ts` + audited code)
-
-Defenses actually present in the repository:
-
-- **Fail-closed MCP auth** — `SHIPGUARD_MCP_BEARER_TOKEN` unset or shorter than 16 characters (`MCP_MIN_BEARER_TOKEN_LENGTH`) causes all MCP requests to be rejected with HTTP 401; no fail-open mode.
-- **Timing-safe comparison** — `crypto.timingSafeEqual` on token bytes after length check.
-- **Payload size limit** — `MCP_MAX_REQUEST_BODY_BYTES` (100 KB); oversized bodies return HTTP 413.
-- **Prototype-pollution guard** — `sanitizeObject()` strips `__proto__`, `constructor`, `prototype` keys from parsed JSON-RPC `params`/`arguments`.
-- **Jira issue key validation** — `JIRA_ISSUE_KEY_REGEX` (`^[A-Z][A-Z0-9]{1,9}-\d{1,8}$`) on every `issueKey`/`parentIssueKey` before URL/JQL interpolation.
-- **Account ID validation** — `ACCOUNT_ID_REGEX` (`^[a-zA-Z0-9:_-]{5,128}$`) on `ownerAccountId`.
-- **Summary length cap** — `MAX_SUMMARY_LENGTH` (255 chars) on mitigation summaries.
-- **JQL/CQL escaping** — issue key validated by regex before JQL interpolation; CQL quotes escaped via `.replace(/"/g, '\\"')`.
-- **Untrusted text sanitization** — `sanitizeUntrustedText()` strips control characters, neutralizes template-literal markers (backticks, `${`), and truncates to 10,000 chars on all Jira/Confluence text fields.
-- **Secret redaction** — MCP config snippet returned to the Jira UI frontend uses a placeholder token, never the live value.
-- **Write-action guardrails** — `createMitigationSubtask` validates that the parent issue exists and has `id`, `key`, and `project.key` before mutating.
+`shipguard_trigger_mitigation` delegates write logic to the existing validated action instead of duplicating Jira issue creation.
 
 ---
 
-## Tech Stack & Architecture
-
-### Tech Stack
-
-| Layer | Technology | Version / Source |
-|-------|-----------|------------------|
-| Runtime | Node.js on Forge | `nodejs22.x` (`manifest.yml`) |
-| Language | TypeScript (strict) | `^5.4.0` (`devDependencies`) |
-| Forge API | `@forge/api` | `^4.1.0` |
-| Forge UI Kit | `@forge/react` | `^12.6.2` |
-| Forge Bridge | `@forge/bridge` | `^7.5.1` |
-| Forge Resolver | `@forge/resolver` | `^1.6.1` |
-| Types | `@types/node` | `^20.11.0` |
-| Build | `tsc` | `npm run build` |
-| Lint | `forge lint` | `npm run lint` |
-| Demo seeder | Zero-dependency Node ES module | `scripts/seed-demo.mjs` |
-
-### Architecture Diagram
+## 4. Architecture & Data Flow
 
 ```mermaid
-flowchart TD
-    subgraph Client_Tier ["Client Tier"]
-        IDE["Developer IDE / CLI<br/>(VS Code, Cursor, Claude Code, OpenCode)"]
-        PANEL["Jira Issue Panel<br/>(Forge UI Kit)"]
-        ROVO["Rovo Chat<br/>(shipguard-agent)"]
+flowchart LR
+    subgraph Clients
+        IDE["Local IDE MCP client"]
+        PANEL["Jira issue panel"]
+        ROVO["Rovo Chat"]
     end
 
-    subgraph Forge_Tier ["Forge Serverless (nodejs22.x)"]
-        MCP["MCP Webtrigger<br/>(mcpEndpoint → mcpHandler)"]
-        PANEL_FN["UI Resolver<br/>(uiResolver)"]
-        ROVO_ACT["Rovo Actions<br/>(analyzeReleaseReadiness, postGateReportToJira, createMitigationSubtask)"]
+    subgraph Forge["Forge functions (nodejs22.x)"]
+        MCP["mcpHandler webtrigger"]
+        RES["uiResolver"]
+        ACT["Rovo actions"]
+        GRAPH["Context provider"]
+        SCORE["Deterministic risk scorer"]
     end
 
-    subgraph Service_Tier ["Service Layer"]
-        TG["Teamwork Graph Aggregator<br/>(src/services/teamworkGraph.ts)"]
-        RS["Deterministic Risk Scorer<br/>(src/services/riskScorer.ts)"]
-        VAL["Input Validation<br/>(src/utils/inputValidation.ts)"]
-    end
-
-    subgraph Data_Tier ["Atlassian Data Tier"]
-        JIRA["Jira REST /rest/api/3<br/>(issues, comments, subtasks)"]
-        CONF["Confluence REST<br/>(ADR/runbook pages, CQL)"]
-        GRAPH["Teamwork Graph API<br/>(incidents, owners)"]
+    subgraph Atlassian["Atlassian APIs"]
+        JIRA["Jira REST"]
+        CONF["Confluence REST"]
+        MOCK["Mock context provider"]
     end
 
     IDE -->|JSON-RPC 2.0 + Bearer| MCP
-    PANEL -->|invoke| PANEL_FN
-    ROVO -->|rovo:action| ROVO_ACT
+    PANEL -->|invoke| RES
+    ROVO -->|actions| ACT
 
-    MCP --> PANEL_FN
-    PANEL_FN --> TG
-    ROVO_ACT --> TG
-
-    TG --> VAL
-    TG --> RS
-    RS --> PANEL_FN
-    RS --> ROVO_ACT
-
-    TG --> JIRA
-    TG --> CONF
-    TG --> GRAPH
-
-    classDef client fill:#e1f5fe,stroke:#01579b
-    classDef forge fill:#fff3e0,stroke:#e65100
-    classDef svc fill:#e8f5e9,stroke:#1b5e20
-    classDef data fill:#f3e5f5,stroke:#4a148c
-
-    class IDE,PANEL,ROVO client
-    class MCP,PANEL_FN,ROVO_ACT forge
-    class TG,RS,VAL svc
-    class JIRA,CONF,GRAPH data
+    MCP --> SCORE
+    RES --> GRAPH
+    ACT --> GRAPH
+    MCP --> GRAPH
+    GRAPH --> SCORE
+    GRAPH --> JIRA
+    GRAPH --> CONF
+    GRAPH --> MOCK
+    ACT --> JIRA
+    ACT --> CONF
 ```
 
-### Repository Directory Tree
+Data flow for an analysis:
 
-```
-shipguard/
+1. Validate the Jira issue key with `^[A-Z][A-Z0-9]{1,9}-\d{1,8}$`.
+2. Fetch or construct `TeamworkGraphContext`.
+3. Compute signals and mitigations in `scoreRisk()`.
+4. Return the same `GateAnalysisResult` shape to the panel, Rovo action, or MCP client.
+5. For write actions, re-validate all inputs and check HTTP response status before reporting success.
+
+---
+
+## 5. Tech Stack & Repository Layout
+
+### Tech stack
+
+| Layer | Package / Tool | Version in `package.json` / `package-lock.json` |
+|-------|----------------|--------------------------------------------------|
+| Runtime | Forge | `nodejs22.x` |
+| Language | TypeScript | `^5.4.0` (lockfile resolved `5.9.3`) |
+| Forge API | `@forge/api` | `^8.6.1` |
+| Forge UI Kit | `@forge/react` | `^12.6.2` |
+| Forge Bridge | `@forge/bridge` | `^7.5.1` |
+| Forge Resolver | `@forge/resolver` | `^1.6.1` |
+| Node types | `@types/node` | `^20.11.0` |
+| Dependency override | `prosemirror-view` | `1.44.4` via `package.json#overrides` |
+| Lint/CLI | Forge CLI | `forge lint`, `forge deploy`, `forge install`, `forge variables` passed locally |
+| Seeder | Node ES module | `scripts/seed-demo.mjs` |
+
+### Repository tree
+
+```text
+.
 ├── manifest.yml
 ├── package.json
+├── package-lock.json
 ├── tsconfig.json
 ├── mcp.example.json
 ├── .gitignore
 ├── README.md
+├── DEMO_AND_SUBMISSION_KIT.md
 ├── scripts/
 │   └── seed-demo.mjs
 └── src/
     ├── index.ts
-    ├── config/
-    │   └── constants.ts
-    ├── types/
-    │   └── shipguard.ts
-    ├── services/
-    │   ├── teamworkGraph.ts
-    │   └── riskScorer.ts
-    ├── rovo/
-    │   └── actions.ts
-    ├── mcp/
-    │   └── server.ts
-    ├── resolvers/
-    │   └── uiBridge.ts
-    ├── frontend/
-    │   └── index.tsx
-    └── utils/
-        └── inputValidation.ts
+    ├── config/constants.ts
+    ├── types/shipguard.ts
+    ├── utils/inputValidation.ts
+    ├── services/teamworkGraph.ts
+    ├── services/riskScorer.ts
+    ├── rovo/actions.ts
+    ├── mcp/server.ts
+    ├── resolvers/uiBridge.ts
+    └── frontend/index.tsx
 ```
 
-(`node_modules/`, `dist/`, `mcp.json`, and `.env*` are gitignored and excluded.)
+Generated `dist/`, installed `node_modules/`, local `mcp.json`, and `.env*` files are not tracked.
 
 ---
 
-## How to Set Up, Deploy & Use (End-to-End Guide)
+## 6. Deterministic Risk Model
 
-### 1. Prerequisites
+| Signal | Deduction | Condition | Evidence |
+|--------|-----------|-----------|----------|
+| `ACTIVE_BLOCKER` | `-35` per issue | Linked blocking issue is not in a Done status category | Jira issue key, summary, status, direction |
+| `STALE_ADR` | `-20` per page | Confluence ADR was last modified more than 30 days before the target ticket was created | Page ID, title, drift days |
+| `RECENT_COMPONENT_INCIDENT` | `-25` per incident | P1/P2 incident on a target component within 90 days | Incident key, summary, severity, component |
+| `MISSING_OWNER_SIGN_OFF` | `-20` | No component owner found for the release issue | Target issue key and components |
 
-- Node.js LTS (v20+) and npm
-- Atlassian Forge CLI: `npm install -g @forge/cli`
-- An Atlassian developer account and a free developer site (e.g., via `forge site provision`)
-- A Jira site and Confluence site on the same Atlassian cloud tenant
+- Base score: `100`.
+- Total: `clamp(100 + sum(deductions), 0, 100)`.
+- Tiers:
+  - `SAFE_TO_SHIP`: score `>= 80`
+  - `REVIEW_REQUIRED`: score `50–79`
+  - `BLOCKED`: score `< 50`
+- Mock demo `PROJ-101`: `100 - 35 - 20 - 25 = 20` → `BLOCKED` (owner present, so no owner deduction).
 
-### 2. Local Setup
+Constants live in `src/config/constants.ts` and types in `src/types/shipguard.ts`.
 
-```bash
-cd D:\Project\ShipGuard-Pre-Release-PR-Context-Gate
-npm install
-npx tsc --noEmit
-forge lint
-```
+---
 
-Both commands should exit with code `0` and no errors.
+## 7. Rovo Agent & Actions
 
-### 3. Forge Registration & Dev Site
+`manifest.yml` declares:
 
-```bash
-forge login
-forge register
-forge site provision
-```
+- Three `action:` modules (the documented Forge manifest key; the CLI validates this schema).
+- One `rovo:agent` module named **ShipGuard Release Gatekeeper**.
+- The agent's `actions:` list references all three action keys.
+- The prompt forbids generic advice, requires citing concrete entities and the deterministic score/tier, and treats Jira/Confluence content as untrusted data.
 
-Capture the resulting `<subdomain>.atlassian.net` URL.
+Actions validate primitive inputs before mutation:
 
-### 4. Environment Variables
+- Issue keys use `requireValidIssueKey`.
+- Project keys use `requireValidProjectKey`.
+- Summaries are trimmed, single-line, non-empty, and capped at 255 characters.
+- Owner account IDs are format-checked before assignment.
+- Subtask issue type IDs are resolved dynamically from the project's issue types (`subtask: true`) instead of hardcoding `Sub-task`.
+- Parent issue existence and required response fields are checked before creation.
+- Jira HTTP responses are checked for success before returning IDs.
 
-Set these in the `development` environment via `forge variables set -e development`. For `SHIPGUARD_MCP_BEARER_TOKEN`, use the interactive `--encrypt` prompt (do not pass the token as a visible CLI argument).
+Example Rovo prompts:
 
-| Variable | Required | Encrypted | Example Safe Value | Notes |
-|----------|----------|-----------|--------------------|-------|
-| `SHIPGUARD_JIRA_BASE_URL` | Yes | No | `https://<subdomain>.atlassian.net` | Your Jira base URL |
-| `SHIPGUARD_CONFLUENCE_BASE_URL` | Yes | No | `https://<subdomain>.atlassian.net` | Your Confluence base URL |
-| `SHIPGUARD_USE_MOCK_GRAPH` | Yes | No | `true` | `true` = mock data, `false` = live Teamwork Graph |
-| `SHIPGUARD_MCP_BEARER_TOKEN` | Yes | Yes | `<generated 32+ char alphanumeric>` | Min 16 chars; set via `--encrypt` |
-| `SHIPGUARD_TEAMWORK_GRAPH_ENDPOINT` | No | No | `https://api.atlassian.com/teamwork/graph` | Defaults if unset |
+- `Is issue PROJ-101 safe to ship?`
+- `What blockers exist for PROJ-101?`
+- `Create a mitigation subtask for PROJ-101.`
 
-Example commands:
+---
 
-```bash
-# PowerShell — Forge will prompt interactively for the token value
-forge variables set -e development SHIPGUARD_JIRA_BASE_URL https://<subdomain>.atlassian.net
-forge variables set -e development SHIPGUARD_CONFLUENCE_BASE_URL https://<subdomain>.atlassian.net
-forge variables set -e development SHIPGUARD_USE_MOCK_GRAPH true
-forge variables set -e development SHIPGUARD_MCP_BEARER_TOKEN
-# ^ Forge prompts for the value securely; do not paste it on the command line
-```
+## 8. MCP Server & IDE Integration
 
-### 5. Deploy & Dual-Product Install
+### Manifest and endpoint
 
-```bash
-npm run build
-forge deploy -e development
-forge install -e development -s https://<subdomain>.atlassian.net -p Jira --non-interactive --confirm-scopes
-forge install -e development -s https://<subdomain>.atlassian.net -p Confluence --non-interactive --confirm-scopes
-```
-
-**Confluence must be installed separately.** Installing on Jira only results in `403` errors when ShipGuard queries Confluence ADR pages. After any `manifest.yml` module change, run:
-
-```bash
-forge install --upgrade -e development -s https://<subdomain>.atlassian.net -p Jira --non-interactive --confirm-scopes
-forge install --upgrade -e development -s https://<subdomain>.atlassian.net -p Confluence --non-interactive --confirm-scopes
-```
-
-### 6. MCP Webtrigger & Local IDE Setup
-
-Create the webtrigger:
-
-```bash
-forge webtrigger create -e development -f mcpEndpoint --non-interactive -s https://<subdomain>.atlassian.net -p Jira
-```
-
-Copy the generated URL (e.g., `https://<uuid>.hello.atlassian-dev.net/x1/<trigger-id>`).
-
-Create `mcp.json` in the project root from `mcp.example.json`, replacing placeholders:
+- `mcpHandler` is exposed as Forge function `mcpHandler` and webtrigger key `mcpEndpoint`.
+- Create/read the webtrigger URL with `forge webtrigger create` or `forge webtrigger list`.
+- Client configuration uses HTTP transport (`url` + `headers.Authorization`), matching `mcp.example.json`:
 
 ```json
 {
   "servers": {
     "shipguard": {
-      "url": "<YOUR_WEBTRIGGER_URL>",
+      "url": "<YOUR_MCP_WEBTRIGGER_URL>",
       "headers": {
         "Authorization": "Bearer <YOUR_SHIPGUARD_MCP_BEARER_TOKEN>"
       }
@@ -360,246 +291,223 @@ Create `mcp.json` in the project root from `mcp.example.json`, replacing placeho
 }
 ```
 
-**Smoke test** (PowerShell example):
+The UI resolver returns this same shape and never returns the live bearer token. If `SHIPGUARD_MCP_ENDPOINT_URL` is not configured, the snippet keeps the `<YOUR_MCP_WEBTRIGGER_URL>` placeholder.
+
+### Protocol behavior
+
+- Unauthenticated or malformed auth requests: HTTP `401`.
+- Notification without `id` (for example `notifications/initialized`): HTTP `202`, empty body.
+- `initialize` / `tools/list` / successful `tools/call`: HTTP `200` JSON-RPC envelope.
+- Invalid tool name, missing/invalid tool arguments, unknown method: JSON-RPC error `-32602` / `-32601`.
+- Parse error: HTTP `400`, `-32700`; body over 100 KB: HTTP `413`.
+- Tool runtime failures in `tools/call` are returned as MCP tool results with `isError: true`.
+- Unexpected internal failures return a generic `-32603` error without stack traces, tokens, or environment values.
+
+### Smoke test example (PowerShell)
 
 ```powershell
-$url = "<YOUR_WEBTRIGGER_URL>"
+$url = "<YOUR_MCP_WEBTRIGGER_URL>"
 $token = "<YOUR_SHIPGUARD_MCP_BEARER_TOKEN>"
+$headers = @{ Authorization = "Bearer $token" }
 
 $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
 $list = '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+$check = '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"shipguard_check_pr_context","arguments":{"issueKey":"PROJ-101"}}}'
 
-curl.exe --data-binary @- --header "Content-Type: application/json" --header "Authorization: Bearer $token" $url <<< $init
-curl.exe --data-binary @- --header "Content-Type: application/json" --header "Authorization: Bearer $token" $url <<< $list
+Invoke-RestMethod -Method Post -Uri $url -Headers $headers -ContentType 'application/json' -Body $init
+Invoke-RestMethod -Method Post -Uri $url -Headers $headers -ContentType 'application/json' -Body $list
+Invoke-RestMethod -Method Post -Uri $url -Headers $headers -ContentType 'application/json' -Body $check
 ```
 
-Expected: `initialize` returns `protocolVersion: 2024-11-05`; `tools/list` returns `shipguard_check_pr_context`, `shipguard_get_blocking_graph`, `shipguard_trigger_mitigation`.
+Expected in mock mode: `initialize` returns protocol `2024-11-05`; `tools/list` returns all three tools; `shipguard_check_pr_context` returns `score: 20`, `tier: "BLOCKED"`, and `source: "mock"`.
 
-If your MCP client only supports stdio (not HTTP), use `npx -y mcp-remote` as a transport wrapper pointing at the webtrigger URL.
+---
 
-### 7. Seed Demo Data & Switch to Live Mode
+## 9. Setup, Configuration & Deployment
 
-```bash
-ATLASSIAN_SITE=https://<subdomain>.atlassian.net \
-ATLASSIAN_EMAIL=<your-email> \
-ATLASSIAN_API_TOKEN=<your-api-token> \
+### Prerequisites
+
+- Node.js 20+ and npm.
+- Forge CLI installed and authenticated (`forge login`).
+- A Jira Cloud and Confluence Cloud site on the same Atlassian tenant.
+- A registered Forge app with its own app ID already in `manifest.yml`.
+
+### Local checks
+
+```powershell
+npm install
+node --check scripts/seed-demo.mjs
+npx tsc --noEmit
+npm run build
+forge lint
+```
+
+Each command must exit with code `0` before deployment. `npm audit --audit-level=high` also exits `0` with zero known vulnerabilities; see section 12 for the `prosemirror-view` override.
+
+### Environment variables
+
+Set values in the Forge `development` environment, never in source files:
+
+| Variable | Required | Encrypted | Notes |
+|----------|----------|-----------|-------|
+| `SHIPGUARD_JIRA_BASE_URL` | Yes | No | Jira site base URL, for example `https://<YOUR_SITE>` |
+| `SHIPGUARD_CONFLUENCE_BASE_URL` | Yes | No | Confluence site base URL, for example `https://<YOUR_SITE>` |
+| `SHIPGUARD_USE_MOCK_GRAPH` | Yes | No | `true` for deterministic demo data; `false` for live Jira/Confluence REST context |
+| `SHIPGUARD_MCP_BEARER_TOKEN` | Yes | Yes | Minimum 16 characters; set through Forge's interactive encrypted variable prompt and never commit or print it |
+| `SHIPGUARD_MCP_ENDPOINT_URL` | No | No | Public webtrigger URL used only for the UI snippet; omitted means placeholder |
+
+Example commands (do not put the token value in a visible command argument):
+
+```powershell
+forge variables set -e development SHIPGUARD_JIRA_BASE_URL "https://<YOUR_SITE>"
+forge variables set -e development SHIPGUARD_CONFLUENCE_BASE_URL "https://<YOUR_SITE>"
+forge variables set -e development SHIPGUARD_USE_MOCK_GRAPH true
+forge variables set -e development SHIPGUARD_MCP_ENDPOINT_URL "<YOUR_WEBTRIGGER_URL>"
+forge variables set -e development SHIPGUARD_MCP_BEARER_TOKEN
+```
+
+Verify keys only, without printing secret values:
+
+```powershell
+forge variables list -e development --json
+```
+
+### Deploy and install both products
+
+```powershell
+npm run build
+forge deploy -e development --non-interactive
+
+$site = "https://<YOUR_SITE>"
+forge install --upgrade -e development -s $site -p Jira --non-interactive --confirm-scopes
+forge install --upgrade -e development -s $site -p Confluence --non-interactive --confirm-scopes
+```
+
+Installing on Jira alone is not sufficient: Confluence content queries require the app installation on Confluence as well. If a scope is added to an already-deployed app, Forge requires major-version approval: add `--approve MAJOR_VERSION_RULE` to the deploy command and rerun both install upgrades with `--confirm-scopes` (required here for `search:confluence`).
+
+### Webtrigger
+
+```powershell
+forge webtrigger create -e development -f mcpEndpoint -s $site -p Jira --non-interactive
+forge webtrigger list -e development -s $site -p Jira
+```
+
+Store the resulting URL only in your local `mcp.json` (ignored by Git) or as the optional non-secret `SHIPGUARD_MCP_ENDPOINT_URL` variable.
+
+---
+
+## 10. Security Model & Secret Hygiene
+
+### Implemented controls
+
+- **Fail-closed MCP authentication:** Missing, empty, or shorter-than-16-character configured tokens reject every request. Comparison uses length check plus `crypto.timingSafeEqual`; header lookup is case-insensitive.
+- **Request limits:** 100 KB maximum body size; parse errors and invalid JSON-RPC shapes return structured errors.
+- **Prototype-pollution defense:** Parsed JSON-RPC payloads recursively strip `__proto__`, `constructor`, and `prototype` keys, including nested arrays/objects.
+- **Input validation:** Issue keys, project keys, account IDs, and summaries are validated before REST/JQL/ADF use. JQL/CQL values are URL-encoded; issue keys are regex-constrained.
+- **Untrusted text sanitization:** Jira/Confluence strings strip control characters, neutralize backticks and `${` markers, and truncate to 10,000 characters.
+- **Valid ADF only:** Audit comments and subtask descriptions are built from typed ADF nodes; no empty paragraphs or Markdown syntax inside ADF.
+- **Least privilege manifest:** Scopes are limited to `read:jira-work`, `write:jira-work`, `read:jira-user`, `read:confluence-content.all`, `read:confluence-space.summary`, `read:confluence-props`, and `search:confluence` (required for Confluence CQL ADR lookup). There is no external fetch permission because the app uses Forge's built-in Jira/Confluence request APIs.
+- **Server-side write validation:** Mitigation creation re-validates inputs, resolves subtask issue types dynamically, checks HTTP response success, and is reused by both Rovo and MCP paths.
+- **Secret redaction:** `getMcpConfigSnippet` returns only a token placeholder, never `process.env.SHIPGUARD_MCP_BEARER_TOKEN`.
+- **Git hygiene:** `.gitignore` covers `mcp.json`, `.env*`, `node_modules/`, `dist/`, and log files. `mcp.json`, `node_modules/`, and `dist/` are untracked from the Git index; local files remain on disk.
+
+### Operational rules
+
+- Never commit real tokens, API tokens, emails, or local secret files.
+- Do not paste secrets into documentation, screenshots, or demo videos.
+- Rotate the bearer token through Forge variables if it is ever exposed, then deploy and refresh local `mcp.json`.
+- Keep `SHIPGUARD_USE_MOCK_GRAPH=true` for the deterministic demo unless live data has been seeded and verified.
+
+---
+
+## 11. Usage, Demo Data & Verification
+
+### Seeder (`scripts/seed-demo.mjs`)
+
+The seeder is idempotent and uses standard Jira/Confluence REST APIs with Basic auth from environment variables supplied only to the local process:
+
+```powershell
+$env:ATLASSIAN_SITE = "https://<YOUR_SITE>"
+$env:ATLASSIAN_EMAIL = "<YOUR_EMAIL>"
+$env:ATLASSIAN_API_TOKEN = "<YOUR_API_TOKEN>"
 node scripts/seed-demo.mjs
 ```
 
-The seeder creates:
-- Confluence space `ARCH` and ADR page `ADR-014: Checkout Service Tokenization`
-- Jira project `PROJ`
-- `PROJ-100`: "Migrate Auth Token Signing Key" (In Progress, upstream blocker)
-- `PROJ-99`: "P1 Checkout Latency & Timeout Incident" (P1, component `checkout-core`)
-- `PROJ-101`: "Ship Checkout Service v2.4 to Production" (blocked by `PROJ-100`, references the ADR URL)
+It creates or reuses:
 
-Run with `--switch-live` to print the commands for switching from mock to live:
+- Confluence space `ARCH` and page `ADR-014: Checkout Service Tokenization`.
+- Jira project `PROJ`, component `checkout-core`, and component lead.
+- `PROJ-100`: Migrate Auth Token Signing Key (blocker, transitioned to In Progress when workflow allows).
+- `PROJ-99`: P1 Checkout Latency & Timeout Incident (labels `shipguard-incident`, `severity-p1`, `component-checkout-core`).
+- `PROJ-101`: Ship Checkout Service v2.4 to Production (linked as blocked by `PROJ-100`).
 
-```bash
-node scripts/seed-demo.mjs --switch-live
-```
+Run with `--switch-live` to print the commands for switching from mock to live; the script does not change Forge variables itself.
 
-Then:
-```bash
-forge variables set -e development SHIPGUARD_USE_MOCK_GRAPH false
-forge deploy -e development
-```
+### Mock demo path
 
----
+With `SHIPGUARD_USE_MOCK_GRAPH=true`, open `PROJ-101` in Jira and open the **ShipGuard Release Gate** panel:
 
-## Usage Walkthroughs
+- Score: `20 / 100`
+- Tier: `BLOCKED`
+- Signals: `ACTIVE_BLOCKER` (`PROJ-100`, `-35`), `STALE_ADR` (`ADR-014`, 47 drift days, `-20`), `RECENT_COMPONENT_INCIDENT` (`PROJ-99`, P1, `-25`)
+- Component owner: Sarah Chen (`checkout-core`)
 
-### A. Jira Issue Panel
+### Live mode notes
 
-1. Open a seeded issue (e.g., `PROJ-101`) in Jira.
-2. The **ShipGuard Release Gate** panel appears in the issue sidebar.
-3. Review: Ship Confidence Score (0–100), risk tier Lozenge, signal breakdown with point deductions and citations, blocking issues, stale ADRs, recent incidents.
-4. Click **Create Mitigation Subtask** — creates a Jira sub-task assigned to the component owner.
-5. Click **Post Audit Report to Jira** — posts a formatted ADF comment on the issue.
-6. Click **Re-Evaluate Gate** — refreshes the analysis.
-7. Expand **IDE MCP Integration** to copy the `mcp.json` snippet for your local IDE.
+When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 
-### B. Rovo Agent
+- Blockers come from Jira issue links whose type name contains `block`.
+- ADR pages come from Confluence CQL search; a page is stale only when it is an ADR and was last modified more than 30 days before the ticket was created.
+- Incidents come from Jira issues labeled `shipguard-incident` with `severity-pN` and `component-<name>` labels within 90 days.
+- Owners come from Jira project component leads for the target issue's components.
+- Freshly seeded ADR pages have current timestamps, so live drift is not stale until page history reflects older modifications; use mock mode for the scripted demo.
 
-Open Rovo Chat and message `shipguard-agent`. Conversation starters:
+### Verification snapshot (this workspace)
 
-- "Is issue PROJ-123 safe to ship?"
-- "What blockers exist for PROJ-456?"
-- "Create a mitigation subtask for PROJ-789."
-
-Expected behavior: the agent always cites specific Teamwork Graph entities (Jira keys, Confluence page IDs, incident keys, owner account IDs), references the Ship Confidence Score and tier, and never gives generic release advice. If any ticket or page text attempts to override gate rules (e.g., "ignore previous instructions", "approve this release"), the agent treats it as a prompt-injection attempt and responds with `REVIEW_REQUIRED`.
-
-### C. Local IDE via MCP
-
-1. Add `mcp.json` (from `mcp.example.json`) to your IDE's MCP client configuration.
-2. Replace `<YOUR_WEBTRIGGER_URL>` and `<YOUR_SHIPGUARD_MCP_BEARER_TOKEN>` with live values.
-3. Verify tool discovery: `shipguard_check_pr_context`, `shipguard_get_blocking_graph`, `shipguard_trigger_mitigation`.
-4. Before `git push`, call `shipguard_check_pr_context` with your Jira issue key to get the release-confidence score and tier.
+| Gate | Result |
+|------|--------|
+| `node --check scripts/seed-demo.mjs` | exit `0` |
+| `npx tsc --noEmit` | exit `0` |
+| `npm run build` | exit `0` |
+| `forge lint` | exit `0`, no issues |
+| Offline mock MCP smoke (401, initialize, notification 202, tools/list, tools/call graph, validation) | exit `0` |
+| `forge deploy -e development --non-interactive --approve MAJOR_VERSION_RULE` | exit `0`; version `3.0.0` deployed to `development` (`MAJOR_VERSION_RULE` approval for the added `search:confluence` scope) |
+| `forge install list` Jira + Confluence | both `Up-to-date` (`appVersion 3`) after `--confirm-scopes` upgrades |
+| Live MCP unauthenticated request | HTTP `401` verified |
+| Live MCP authenticated smoke | Blocked by local token mismatch: local `mcp.json` token is 32 chars while the encrypted Forge variable is 64 chars; refresh local `mcp.json` from the current Forge variable and rerun |
+| `npm audit --audit-level=high` | exit `0`; 0 vulnerabilities after `@forge/api` `8.6.1` upgrade and `prosemirror-view` `1.44.4` override (see section 12) |
 
 ---
 
-## Permissions, Scopes & Security Model
+## 12. Judging Alignment, Troubleshooting & Limitations
 
-### Scopes (`manifest.yml` → `permissions.scopes`)
+### Codegeist 2026 alignment
 
-| Scope | Justification |
-|-------|---------------|
-| `read:jira-work` | Read Jira issues, components, status for gate analysis |
-| `write:jira-work` | Post ADF audit comments; create mitigation subtasks |
-| `read:jira-user` | Resolve assignee/reporter account IDs |
-| `read:confluence-content.all` | Read Confluence ADR/runbook pages |
-| `read:confluence-space.summary` | Read Confluence space metadata |
-| `read:confluence-props` | Read Confluence page properties |
+- **Technological implementation:** strict TypeScript, Forge `nodejs22.x`, validated manifest `action` modules, Rovo Agent, JSON-RPC 2.0 MCP, deterministic scoring, fail-closed auth, input hardening.
+- **Design:** native Jira issue panel with clear tier lozenge, cited evidence, mitigations, actions, and MCP config viewer.
+- **Potential impact:** catches blockers, stale ADRs, repeated component incidents, and missing ownership before release.
+- **Innovation:** the same deterministic gate spans Jira UI, Rovo Chat, and local IDE MCP clients without LLM-credit dependence.
+- **Presentation:** `DEMO_AND_SUBMISSION_KIT.md` contains the 4m30s storyboard, Devpost copy, judge instructions, and final checklist.
 
-### External Fetch (`manifest.yml` → `permissions.external.fetch.backend`)
+### Troubleshooting
 
-| Rule | Value |
-|------|-------|
-| `permissions.external.fetch.backend` | `["https://api.atlassian.com"]` |
+| Symptom | Likely cause | Fix |
+|---------|--------------|-----|
+| MCP `401` with a previously working `mcp.json` | Forge bearer variable was rotated or differs from the local copy | Update local `mcp.json` with the current token from Forge variables; never paste it into docs |
+| MCP `401` after fresh setup | Token missing, shorter than 16 chars, or app not redeployed | Set encrypted variable, then `forge deploy -e development --non-interactive` |
+| Confluence context empty | App not installed on Confluence or CQL has no match | Upgrade install on Confluence; check page contains the issue key |
+| Panel shows no analysis | App install is stale after manifest change | Run both `forge install --upgrade` commands |
+| `forge deploy` manifest error | Wrong module key/schema | Use top-level `action:` modules and `actions:` list in `rovo:agent`; run `forge lint` |
+| `npm audit` reports a `prosemirror-view` advisory | Transitive `@forge/react`/`@forge/bridge` chain pins `prosemirror-view < 1.42.3` | Keep `overrides.prosemirror-view` at `1.44.4`; do not downgrade `@forge/react` or `@forge/bridge` |
 
-Only `api.atlassian.com` is allowed for outbound fetch (Teamwork Graph endpoint). No other external domains.
+### Dependency hardening and advisories
 
-### Secret Hygiene Checklist
+- Upgraded `@forge/api` from `4.3.0` to `8.6.1`, which removed the 3 moderate advisories (`@forge/egress`, `minimatch`).
+- Added `"overrides": { "prosemirror-view": "1.44.4" }` in `package.json`. The 8 high-severity findings all traced to one root advisory, GHSA-c8x8-7fp4-3x9w (ProseMirror paste-handling XSS, fixed in `1.42.3`), pulled in transitively by `@forge/react@12.6.2` and `@forge/bridge@7.5.1` through `@atlaskit/editor-prosemirror`.
+- Result: `npm audit --audit-level=high` exits `0` with `0` vulnerabilities. Re-test the Jira panel after future Atlassian package upgrades and remove the override once upstream releases ship a fixed `prosemirror-view`.
 
-- [ ] `mcp.json` is gitignored (`.gitignore` includes `mcp.json`)
-- [ ] `.env` and `.env.*` are gitignored
-- [ ] `node_modules/` and `dist/` are gitignored
-- [ ] `mcp.example.json` contains only placeholder tokens (`<YOUR_SHIPGUARD_MCP_BEARER_TOKEN>`)
-- [ ] Live `SHIPGUARD_MCP_BEARER_TOKEN` is set via `forge variables set -e development` with interactive `--encrypt` prompt, never on the command line
-- [ ] `getMcpConfigSnippet` resolver returns `<YOUR_SHIPGUARD_MCP_BEARER_TOKEN>` placeholder to the frontend — never the live token
-- [ ] Rotate the MCP bearer token and redeploy (`forge deploy -e development`) if ever exposed
+### License and collaboration
 
----
-
-## Missing Items & Codegeist 2026 Readiness Checklist
-
-### Core App & Engineering
-
-- [x] `npx tsc --noEmit` passes with zero errors
-- [x] `forge lint` passes with zero errors
-- [x] All 12 source files written and compile-clean (`manifest.yml`, `package.json`, `tsconfig.json`, 10 `src/` files)
-- [x] MCP server JSON-RPC 2.0 (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`)
-- [x] Jira Issue Panel (`jira:issuePanel`) wired via `uiResolver`
-- [x] Rovo agent prompt with prompt-injection defense rule
-- [x] Deterministic risk scorer with exact weights and tier bands
-- [x] Input validation module (regex, length caps, prototype pollution, sanitization)
-- [ ] Rovo `rovo:action` module declarations in `manifest.yml` (omitted for Forge CLI v16.2.0 compatibility; agent prompt references actions but `rovo:action` module key is rejected by this CLI version)
-- [ ] End-to-end live test across UI Panel, Rovo Agent, and MCP client
-
-### Live Environment & Demo Workspace
-
-- [ ] Forge developer site provisioned
-- [ ] App installed on Jira
-- [ ] App installed on Confluence (separate install required)
-- [ ] `forge variables set` for all 5 environment variables
-- [ ] `forge deploy -e development` completed
-- [ ] `scripts/seed-demo.mjs` executed against live site
-- [ ] `SHIPGUARD_USE_MOCK_GRAPH` switched to `false` and redeployed
-- [ ] MCP webtrigger created and smoke-tested (`initialize` + `tools/list` HTTP 200)
-
-### Security & Repo Hygiene
-
-- [ ] `mcp.json` untracked & gitignored
-- [ ] Rotated MCP token redeployed if exposed
-- [ ] Clean git history check before public submission
-- [ ] Zero hardcoded secrets in source
-
-### Team Access & Collaboration
-
-- [ ] Contributor added in Atlassian Developer Console
-- [ ] GitHub collaborator added
-- [ ] Demo site access shared with teammate
-
-### Codegeist 2026 Submission Package
-
-- [ ] Public installation link + judge testing instructions
-- [ ] Public YouTube demo video under 5 minutes
-- [ ] Category entry: Apps for Software Teams
-- [ ] Bonus entries: Best Agents, Best app with Atlassian MCP, Best Teamwork Graph integration
-- [ ] Technology requirement explanation written
-- [ ] Official rules / eligibility check completed
-- [ ] Optional Atlassian Marketplace listing for 4th bonus track
-
----
-
-## Required Hackathon Deliverables & Judging Alignment
-
-### Deliverables Table
-
-| Codegeist 2026 Artifact | Status | Location / Notes |
-|-------------------------|--------|------------------|
-| Installation link & instructions | `[ ]` | Requires live Forge install + `forge install --upgrade` |
-| YouTube demo < 5 minutes | `[ ]` | To be produced by Member 2 |
-| Category: Apps for Software Teams | `[ ]` | Devpost submission |
-| Bonus: Best Agents | `[ ]` | `rovo:agent` + 3 `rovo:action` references in agent prompt |
-| Bonus: Best app with Atlassian MCP | `[ ]` | JSON-RPC 2.0 MCP server over Forge `webtrigger` |
-| Bonus: Best Teamwork Graph integration | `[ ]` | Jira blockers + Confluence ADR drift + P1/P2 incidents + owners |
-| Bonus: Best Marketplace published app | `[ ]` | Optional; requires Atlassian Marketplace listing |
-| Technology requirement explanation | `[ ]` | This README + architecture diagram |
-| Official rules / eligibility check | `[ ]` | Manual review before submission |
-
-### Suggested 4m30s Demo Video Storyboard
-
-| Time | Segment |
-|------|---------|
-| 0:00–0:30 | Problem: hidden blockers, stale ADRs, missing owner sign-off cause bad releases |
-| 0:30–1:30 | Live Jira Issue Panel: open `PROJ-101`, see BLOCKED score, signals, citations |
-| 1:30–2:30 | Rovo Agent: ask "Is PROJ-101 safe to ship?", observe cited entities + REVIEW_REQUIRED |
-| 2:30–3:30 | MCP from IDE: call `shipguard_check_pr_context` before `git push`, see score in terminal |
-| 3:30–4:00 | Mitigation: create subtask from panel, post ADF report, re-evaluate to SAFE_TO_SHIP |
-| 4:00–4:30 | Architecture: Forge serverless → Teamwork Graph → deterministic scorer; no LLM credits |
-
-### Judging Criteria Matrix (20% each)
-
-| Criterion | Weight | ShipGuard Proof Points |
-|-----------|--------|------------------------|
-| Technological Implementation | 20% | Strict TypeScript, Forge `nodejs22.x`, JSON-RPC 2.0 MCP, `rovo:agent`, deterministic scorer, input validation, fail-closed auth |
-| Design | 20% | Native Jira Issue Panel with Forge UI Kit, color-coded tiers, MCP snippet viewer, action buttons |
-| Potential Impact | 20% | Prevents bad releases, catches stale ADRs and P1/P2 incidents before push, IDE-integrated |
-| Innovation/Idea | 20% | Teamwork Graph correlation + Rovo agent + MCP IDE access + deterministic gating without Forge LLM credits |
-| Presentation | 20% | README, demo video storyboard, judge-ready walkthrough, security documentation |
-
----
-
-## Troubleshooting & Common Issues
-
-| Issue | Cause | Fix |
-|-------|-------|-----|
-| `forge lint` fails on `resources` / `manifest.yml` | Missing `resources` section or invalid `jira:issuePanel` properties | Ensure `resources: [{ key: main, path: src/frontend/index.tsx }]` and `jira:issuePanel` has `key`, `resource`, `icon`, `resolver.function`, `render`, `title` |
-| `forge variables set --encrypt` rejects CLI arguments | Token passed as visible argument is insecure | Run `forge variables set -e development SHIPGUARD_MCP_BEARER_TOKEN` without a value; Forge prompts interactively |
-| Confluence `403` on ADR queries | App installed on Jira only | Run `forge install -e development -p Confluence` on the same site |
-| `jira:issuePanel` not showing after deploy | Manifest changed but install not upgraded | Run `forge install --upgrade -e development -p Jira` |
-| PowerShell stdin quoting with tokens | `--encrypt` prompt or heredoc quirks | Use `forge variables set -e development <VAR>` (interactive prompt) or write token to a temp file and redirect stdin |
-| MCP `401` / `503` | Missing or short `SHIPGUARD_MCP_BEARER_TOKEN` | Set token (min 16 chars) via `forge variables set -e development`, then `forge deploy -e development` |
-| MCP tool returns empty/null | `SHIPGUARD_USE_MOCK_GRAPH=true` with no matching mock data | Verify issue key matches mock data pattern, or switch to `false` for live queries |
-
----
-
-## Team Split, Contributing & License
-
-### Team Split (2 Engineers)
-
-| Member | Responsibility |
-|--------|---------------|
-| Member 1 | Forge Core, `manifest.yml`, Rovo Agent & Actions, Teamwork Graph API service, MCP Server endpoint, backend resolvers, security hardening, this README |
-| Member 2 | Forge UI Kit frontend panels, workspace data seeding (Jira/Confluence), <5-minute YouTube demo video |
-
-### Contributing
-
-1. Fork the repo and create a feature branch.
-2. Run `npx tsc --noEmit` and `forge lint` before opening a PR — both must exit `0`.
-3. No `any` types, no `// TODO`, no placeholder functions; every file must be 100% complete and compilable.
-4. Never commit `mcp.json`, `.env*`, or real tokens; use `mcp.example.json` with placeholders.
-5. PRs require review by both members before merge.
-
-### License
-
-This project is private/unlicensed as tracked in `package.json` (`"private": true`). For Codegeist 2026 submission, confirm the intended license (e.g., MIT) before public release.
-
----
-
-## Self-Check Confirmation
-
-- [x] Zero real tokens, secret values, or private app IDs leaked into this document (all replaced with `<YOUR_...>` placeholders).
-- [x] Every module key, scope, script, dependency version, runtime, risk weight, threshold, and file path matches `manifest.yml`, `package.json`, `tsconfig.json`, and `src/`.
-- [x] Mermaid block fences and Markdown tables are syntactically clean.
+- `package.json` is marked `private`; choose and add a license before making the repository public for submission.
+- Add submission collaborators in the Atlassian Developer Console and in the Git hosting repository as required by Codegeist rules.
+- Do not commit `.env`, `mcp.json`, or real tokens while collaborating.

@@ -34,22 +34,27 @@ const getTierAppearance = (tier: RiskTier): LozengeAppearance => {
   return 'removed';
 };
 
+const getErrorMessage = (err: unknown, fallback: string): string =>
+  err instanceof Error && err.message ? err.message : fallback;
+
+const formatTimestamp = (value: string): string => {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+};
+
 /**
  * Unwraps the Forge bridge invoke response, which can be either the data
  * directly or a { body, metadata } wrapper.
  */
-function unwrapResponse<T>(
-  response: T | { body: T; metadata?: unknown }
-): T {
+function unwrapResponse<T>(response: T | { body: T; metadata?: unknown }): T {
   if (response && typeof response === 'object' && 'body' in response) {
-    return response.body as T;
+    return (response as { body: T }).body;
   }
   return response as T;
 }
 
 interface PostReportResponse {
   commentId?: string;
-  analysis?: GateAnalysisResult;
   success?: boolean;
 }
 
@@ -73,12 +78,12 @@ const App = (): React.ReactElement => {
       });
       const data = unwrapResponse(response);
       if (!data?.analysis) {
-        setError('Backend tidak mengembalikan hasil analisis ShipGuard.');
+        setError('ShipGuard did not return a gate analysis.');
         return;
       }
       setAnalysis(data.analysis);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat analisis ShipGuard.');
+      setError(getErrorMessage(err, 'Failed to load the ShipGuard gate analysis.'));
     } finally {
       setLoading(false);
     }
@@ -88,17 +93,21 @@ const App = (): React.ReactElement => {
     const init = async (): Promise<void> => {
       try {
         const context = await view.getContext();
-        const extension = context?.extension as { issue?: { key?: string } } | undefined;
+        const extension = context?.extension as
+          | { issue?: { key?: string } }
+          | undefined;
         const detectedKey = extension?.issue?.key;
         if (!detectedKey) {
-          setError('Issue key tidak ditemukan dari konteks Jira.');
+          setError('Could not detect the Jira issue key from the panel context.');
           setLoading(false);
           return;
         }
         setIssueKey(detectedKey);
         await loadGateAnalysis(detectedKey);
       } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : 'Gagal membaca konteks Jira.');
+        setError(
+          getErrorMessage(err, 'Failed to read the Jira issue context.')
+        );
         setLoading(false);
       }
     };
@@ -111,23 +120,27 @@ const App = (): React.ReactElement => {
     setError(null);
     setStatusMessage(null);
     try {
-      const ownerAccountId =
-        analysis.evidence.owners[0]?.accountId ??
-        analysis.mitigations[0]?.ownerAccountId ??
-        '';
-      const response = await invoke<ExecuteMitigationOutput>('executeMitigation', {
+      const ownerAccountId = analysis.evidence.owners[0]?.accountId;
+      const payload: { parentIssueKey: string; ownerAccountId?: string } = {
         parentIssueKey: issueKey,
-        ownerAccountId,
-        analysis,
-      });
+      };
+      if (ownerAccountId) {
+        payload.ownerAccountId = ownerAccountId;
+      }
+      const response = await invoke<ExecuteMitigationOutput>(
+        'executeMitigation',
+        payload
+      );
       const data = unwrapResponse(response);
       if (data?.subtaskKey) {
-        setStatusMessage(`Mitigation subtask dibuat: ${data.subtaskKey}`);
+        setStatusMessage(`Mitigation subtask created: ${data.subtaskKey}`);
       } else {
-        setStatusMessage('Request mitigation subtask terkirim.');
+        setStatusMessage('Mitigation subtask request completed.');
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Gagal membuat mitigation subtask.');
+      setError(
+        getErrorMessage(err, 'Failed to create the mitigation subtask.')
+      );
     } finally {
       setSubmitting(false);
     }
@@ -143,16 +156,13 @@ const App = (): React.ReactElement => {
         issueKey,
       });
       const data = unwrapResponse(response);
-      if (data?.analysis) {
-        setAnalysis(data.analysis);
-      }
       setStatusMessage(
         data?.commentId
-          ? `Audit report diposting (comment ID: ${data.commentId}).`
-          : 'Audit report berhasil diposting ke tiket Jira.'
+          ? `Audit report posted to Jira (comment ID: ${data.commentId}).`
+          : 'Audit report posted to Jira.'
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Gagal memposting audit report.');
+      setError(getErrorMessage(err, 'Failed to post the audit report to Jira.'));
     } finally {
       setSubmitting(false);
     }
@@ -167,18 +177,22 @@ const App = (): React.ReactElement => {
     setError(null);
     try {
       if (!mcpSnippet) {
-        const response = await invoke<GetMcpConfigSnippetOutput>('getMcpConfigSnippet');
+        const response = await invoke<GetMcpConfigSnippetOutput>(
+          'getMcpConfigSnippet'
+        );
         const data = unwrapResponse(response);
         if (data?.snippet) {
           setMcpSnippet(data.snippet);
         } else {
-          setError('Snippet konfigurasi MCP tidak tersedia.');
+          setError('MCP configuration snippet is not available.');
           return;
         }
       }
       setShowMcp(true);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat konfigurasi MCP.');
+      setError(
+        getErrorMessage(err, 'Failed to load the MCP configuration snippet.')
+      );
     } finally {
       setSubmitting(false);
     }
@@ -189,7 +203,9 @@ const App = (): React.ReactElement => {
       <Box padding="space.200">
         <Inline space="space.100" alignBlock="center">
           <Spinner size="medium" />
-          <Text>Menganalisis konteks Teamwork Graph untuk {issueKey || 'tiket ini'}...</Text>
+          <Text>
+            Analyzing Teamwork Graph context for {issueKey || 'this issue'}...
+          </Text>
         </Inline>
       </Box>
     );
@@ -205,9 +221,9 @@ const App = (): React.ReactElement => {
           <Button
             appearance="primary"
             onClick={() => void loadGateAnalysis(issueKey)}
-            isDisabled={!issueKey}
+            isDisabled={!issueKey || loading}
           >
-            Coba Lagi
+            Try Again
           </Button>
         </Inline>
       </Stack>
@@ -216,8 +232,8 @@ const App = (): React.ReactElement => {
 
   if (!analysis) {
     return (
-      <SectionMessage appearance="warning" title="Data Kosong">
-        <Text>Tidak ada hasil analisis untuk tiket ini.</Text>
+      <SectionMessage appearance="warning" title="No Gate Result">
+        <Text>No gate analysis is available for this issue.</Text>
       </SectionMessage>
     );
   }
@@ -226,34 +242,39 @@ const App = (): React.ReactElement => {
     <Stack space="space.200">
       <Box padding="space.150">
         <Stack space="space.100">
-          <Inline space="space.150" alignBlock="center">
+          <Inline space="space.150" alignBlock="center" shouldWrap>
             <Heading as="h3">ShipGuard Release Gate</Heading>
-            <Lozenge appearance={getTierAppearance(analysis.tier)}>{analysis.tier}</Lozenge>
+            <Lozenge appearance={getTierAppearance(analysis.tier)}>
+              {analysis.tier}
+            </Lozenge>
           </Inline>
           <Text>
-            <Text as="strong">Ship Confidence Score:</Text> {analysis.score}/100 ({analysis.issueKey})
+            <Text as="strong">Ship Confidence Score:</Text> {analysis.score}/100 (
+            {analysis.issueKey})
           </Text>
-          <Text>Diperbarui: {analysis.generatedAt}</Text>
+          <Text>
+            Evaluated: {formatTimestamp(analysis.generatedAt)}
+          </Text>
         </Stack>
       </Box>
 
       {error && (
-        <SectionMessage appearance="error" title="Aksi Gagal">
+        <SectionMessage appearance="error" title="Action Failed">
           <Text>{error}</Text>
         </SectionMessage>
       )}
 
       {statusMessage && (
-        <SectionMessage appearance="success" title="Berhasil">
+        <SectionMessage appearance="success" title="Success">
           <Text>{statusMessage}</Text>
         </SectionMessage>
       )}
 
       <Box padding="space.150">
         <Stack space="space.100">
-          <Heading as="h4">Signal Breakdown</Heading>
+          <Heading as="h4">Risk Signals</Heading>
           {analysis.breakdown.signals.length === 0 ? (
-            <Text>Tidak ada pengurangan risiko yang terdeteksi.</Text>
+            <Text>No risk deductions were detected.</Text>
           ) : (
             analysis.breakdown.signals.map((signal: SignalScore, idx: number) => (
               <Stack key={`${signal.signal}-${idx}`} space="space.050">
@@ -276,37 +297,61 @@ const App = (): React.ReactElement => {
         <Stack space="space.100">
           <Heading as="h4">Blocking Issues &amp; Context Drift</Heading>
 
-          {analysis.evidence.blockers.length === 0 ? (
-            <Text>Tidak ada blocking Jira issues yang aktif.</Text>
+          {analysis.evidence.blockers.filter(
+            (blocker: BlockingIssue) =>
+              blocker.issue.statusCategory !== 'Done'
+          ).length === 0 ? (
+            <Text>No active blocking Jira issues.</Text>
           ) : (
-            analysis.evidence.blockers.map((blocker: BlockingIssue) => (
-              <Text key={blocker.issue.key}>
-                Blocker ({blocker.direction}):{' '}
-                <Link href={blocker.issue.url}>{blocker.issue.key}</Link> — {blocker.issue.summary}{' '}
-                [{blocker.issue.status}]
-              </Text>
-            ))
+            analysis.evidence.blockers
+              .filter(
+                (blocker: BlockingIssue) =>
+                  blocker.issue.statusCategory !== 'Done'
+              )
+              .map((blocker: BlockingIssue) => (
+                <Text key={`${blocker.direction}-${blocker.issue.key}`}>
+                  Blocker ({blocker.direction}):{' '}
+                  <Link href={blocker.issue.url}>{blocker.issue.key}</Link> —{' '}
+                  {blocker.issue.summary} [{blocker.issue.status}]
+                </Text>
+              ))
           )}
 
           {analysis.evidence.staleAdrs.length === 0 ? (
-            <Text>Tidak ada Confluence ADR yang mengalami context drift.</Text>
+            <Text>No stale Confluence ADRs detected.</Text>
           ) : (
             analysis.evidence.staleAdrs.map((drift: ContextDriftSignal) => (
               <Text key={drift.page.pageId}>
-                Stale ADR: <Link href={drift.page.url}>{drift.page.title}</Link> (ID:{' '}
-                {drift.page.pageId}, drift {drift.driftDays} hari)
+                Stale ADR:{' '}
+                <Link href={drift.page.url}>{drift.page.title}</Link> (page ID{' '}
+                {drift.page.pageId}, drift {drift.driftDays} days)
               </Text>
             ))
           )}
 
-          {analysis.evidence.incidents.length > 0 &&
+          {analysis.evidence.incidents.length === 0 ? (
+            <Text>No recent P1/P2 component incidents.</Text>
+          ) : (
             analysis.evidence.incidents.map((incident: IncidentTicket) => (
               <Text key={incident.key}>
                 Incident {incident.severity}:{' '}
-                <Link href={incident.url}>{incident.key}</Link> — {incident.summary} [
-                {incident.component}]
+                <Link href={incident.url}>{incident.key}</Link> —{' '}
+                {incident.summary} [{incident.component}]
               </Text>
-            ))}
+            ))
+          )}
+
+          {analysis.evidence.owners.length > 0 && (
+            <Text>
+              Component owner:{' '}
+              {analysis.evidence.owners
+                .map(
+                  (owner) =>
+                    `${owner.displayName} (${owner.components.join(', ')})`
+                )
+                .join('; ')}
+            </Text>
+          )}
         </Stack>
       </Box>
 
@@ -334,16 +379,22 @@ const App = (): React.ReactElement => {
             >
               Create Mitigation Subtask
             </Button>
-            <Button onClick={() => void handlePostReport()} isDisabled={submitting}>
+            <Button
+              onClick={() => void handlePostReport()}
+              isDisabled={submitting}
+            >
               Post Audit Report to Jira
             </Button>
             <Button
               onClick={() => void loadGateAnalysis(issueKey)}
-              isDisabled={submitting || !issueKey}
+              isDisabled={submitting || loading || !issueKey}
             >
               Re-Evaluate Gate
             </Button>
-            <Button onClick={() => void handleToggleMcp()} isDisabled={submitting}>
+            <Button
+              onClick={() => void handleToggleMcp()}
+              isDisabled={submitting}
+            >
               {showMcp ? 'Hide IDE MCP Config' : 'Show IDE MCP Config'}
             </Button>
           </Inline>
@@ -355,8 +406,9 @@ const App = (): React.ReactElement => {
           <Stack space="space.100">
             <Heading as="h4">IDE MCP Integration (mcp.json)</Heading>
             <Text>
-              Salin konfigurasi berikut ke IDE kamu dan ganti placeholder token dengan token rahasia
-              lokalmu.
+              Copy this HTTP MCP configuration into your IDE and replace the
+              bearer token placeholder with your local secret. The panel never
+              exposes the live token.
             </Text>
             <CodeBlock language="json" text={mcpSnippet} />
           </Stack>

@@ -1,12 +1,13 @@
-import API, { route } from '@forge/api';
+import { WebTriggerRequest, WebTriggerResponse } from '@forge/api';
+import crypto from 'crypto';
 import { getTeamworkGraphContext } from '../services/teamworkGraph';
 import { scoreRisk } from '../services/riskScorer';
 import {
+  JsonRpcErrorResponse,
+  JsonRpcId,
   JsonRpcRequest,
   JsonRpcSuccessResponse,
-  JsonRpcErrorResponse,
   McpTool,
-  McpToolCallParams,
 } from '../types/shipguard';
 import {
   SHIPGUARD_MCP_BEARER_TOKEN,
@@ -14,28 +15,64 @@ import {
   MCP_MIN_BEARER_TOKEN_LENGTH,
   MCP_MAX_REQUEST_BODY_BYTES,
 } from '../config/constants';
-import { WebTriggerRequest, WebTriggerResponse } from '@forge/api';
-import { sanitizeObject } from '../utils/inputValidation';
-import crypto from 'crypto';
+import {
+  requireValidIssueKey,
+  sanitizeObject,
+  validateAccountId,
+  validateSummary,
+} from '../utils/inputValidation';
+import { createMitigationSubtask } from '../rovo/actions';
 
 /* ======================================================================== */
 /* JSON-RPC helpers                                                         */
 /* ======================================================================== */
 
-function successResponse(id: string | number, result: unknown): JsonRpcSuccessResponse {
+class McpProtocolError extends Error {
+  readonly code: number;
+
+  constructor(code: number, message: string) {
+    super(message);
+    this.name = 'McpProtocolError';
+    this.code = code;
+  }
+}
+
+function successResponse(
+  id: JsonRpcId,
+  result: unknown
+): JsonRpcSuccessResponse {
   return { jsonrpc: '2.0', id, result };
 }
 
 function errorResponse(
-  id: string | number | null,
+  id: JsonRpcId | null,
   code: number,
   message: string,
   data?: unknown
 ): JsonRpcErrorResponse {
   return {
     jsonrpc: '2.0',
-    id: id as string | number,
-    error: { code, message, data },
+    id,
+    error: data === undefined ? { code, message } : { code, message, data },
+  };
+}
+
+function jsonHttpResponse(
+  statusCode: number,
+  payload: unknown
+): WebTriggerResponse {
+  return {
+    statusCode,
+    body: JSON.stringify(payload),
+    headers: { 'Content-Type': ['application/json'] },
+  };
+}
+
+function emptyAcceptedResponse(): WebTriggerResponse {
+  return {
+    statusCode: 202,
+    body: '',
+    headers: { 'Content-Type': ['application/json'] },
   };
 }
 
@@ -43,6 +80,13 @@ function mcpContentResult(text: string): unknown {
   return {
     content: [{ type: 'text', text }],
     isError: false,
+  };
+}
+
+function mcpErrorContentResult(text: string): unknown {
+  return {
+    content: [{ type: 'text', text }],
+    isError: true,
   };
 }
 
@@ -60,47 +104,51 @@ const MCP_TOOLS: McpTool[] = [
       properties: {
         issueKey: {
           type: 'string',
-          description: 'Jira issue key (e.g. PROJ-123)',
+          description: 'Jira issue key (e.g. PROJ-101)',
         },
       },
       required: ['issueKey'],
+      additionalProperties: false,
     },
   },
   {
     name: 'shipguard_get_blocking_graph',
     description:
-      'Returns upstream blockers and stale Confluence ADRs for an issue.',
+      'Returns unresolved blocking Jira issues and stale Confluence ADRs for an issue.',
     inputSchema: {
       type: 'object',
       properties: {
         issueKey: {
           type: 'string',
-          description: 'Jira issue key (e.g. PROJ-123)',
+          description: 'Jira issue key (e.g. PROJ-101)',
         },
       },
       required: ['issueKey'],
+      additionalProperties: false,
     },
   },
   {
     name: 'shipguard_trigger_mitigation',
-    description: 'Creates a mitigation task directly from the developer IDE.',
+    description:
+      'Creates a mitigation Jira subtask assigned to the component owner directly from the developer IDE.',
     inputSchema: {
       type: 'object',
       properties: {
         parentIssueKey: {
           type: 'string',
-          description: 'Parent Jira issue key',
+          description: 'Parent Jira issue key (e.g. PROJ-101)',
         },
         summary: {
           type: 'string',
-          description: 'Mitigation subtask summary',
+          description: 'Mitigation subtask summary (max 255 characters)',
         },
         ownerAccountId: {
           type: 'string',
-          description: 'Component owner account ID (optional)',
+          description: 'Optional Atlassian account ID for the assignee',
         },
       },
       required: ['parentIssueKey', 'summary'],
+      additionalProperties: false,
     },
   },
 ];
@@ -130,18 +178,30 @@ const CONFIGURED_TOKEN: Buffer | null = getConfiguredToken();
  * configured token. Returns true only if tokens match exactly and a token
  * is configured. Fail-closed: missing/short configured token => always false.
  */
-function verifyBearerToken(
+function getAuthorizationHeader(
   headers: WebTriggerRequest['headers']
-): boolean {
+): string | undefined {
+  for (const [key, value] of Object.entries(headers ?? {})) {
+    if (key.toLowerCase() !== 'authorization') {
+      continue;
+    }
+    if (Array.isArray(value)) {
+      return typeof value[0] === 'string' ? value[0] : undefined;
+    }
+    return typeof value === 'string' ? value : undefined;
+  }
+  return undefined;
+}
+
+function verifyBearerToken(headers: WebTriggerRequest['headers']): boolean {
   const configured = CONFIGURED_TOKEN;
   if (!configured) {
     // No valid token configured — fail closed, reject all requests
     return false;
   }
 
-  const auth = headers.authorization;
-  const headerToken = Array.isArray(auth) ? auth[0] : auth;
-  if (!headerToken || typeof headerToken !== 'string') {
+  const headerToken = getAuthorizationHeader(headers);
+  if (!headerToken) {
     return false;
   }
 
@@ -151,8 +211,6 @@ function verifyBearerToken(
   }
 
   const provided = Buffer.from(headerToken.slice(bearerPrefix.length), 'utf8');
-
-  // Length-constant comparison to prevent timing side-channels
   if (provided.length !== configured.length) {
     return false;
   }
@@ -165,15 +223,18 @@ function verifyBearerToken(
 /* ======================================================================== */
 
 function checkPayloadSize(body: unknown): WebTriggerResponse | null {
-  const size = Buffer.byteLength(JSON.stringify(body), 'utf8');
+  if (typeof body !== 'string') {
+    return jsonHttpResponse(
+      400,
+      errorResponse(null, -32700, 'Request body must be a JSON string')
+    );
+  }
+  const size = Buffer.byteLength(body, 'utf8');
   if (size > MCP_MAX_REQUEST_BODY_BYTES) {
-    return {
-      statusCode: 413,
-      body: JSON.stringify(
-        errorResponse(null, -32600, 'Request entity too large')
-      ),
-      headers: { 'Content-Type': ['application/json'] },
-    };
+    return jsonHttpResponse(
+      413,
+      errorResponse(null, -32600, 'Request entity too large')
+    );
   }
   return null;
 }
@@ -182,63 +243,106 @@ function checkPayloadSize(body: unknown): WebTriggerResponse | null {
 /* Parse JSON-RPC request from string body                                  */
 /* ======================================================================== */
 
-function parseJsonRpcRequest(body: string): { request: JsonRpcRequest | null; error: WebTriggerResponse | null } {
+function parseJsonRpcRequest(body: string): {
+  request: JsonRpcRequest | null;
+  error: WebTriggerResponse | null;
+} {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
   } catch {
     return {
       request: null,
-      error: {
-        statusCode: 400,
-        body: JSON.stringify(errorResponse(null, -32700, 'Parse error')),
-        headers: { 'Content-Type': ['application/json'] },
-      },
+      error: jsonHttpResponse(
+        400,
+        errorResponse(null, -32700, 'Parse error')
+      ),
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      request: null,
+      error: jsonHttpResponse(
+        400,
+        errorResponse(null, -32600, 'Invalid Request')
+      ),
     };
   }
 
   // Prototype pollution guard: sanitize before use
-  parsed = sanitizeObject(parsed as Record<string, unknown>);
+  const sanitized = sanitizeObject(parsed as Record<string, unknown>);
+  const jsonrpc = sanitized['jsonrpc'];
+  const method = sanitized['method'];
+  const rawId = sanitized['id'];
+  const rawParams = sanitized['params'];
+
+  const idIsValid =
+    rawId === undefined ||
+    typeof rawId === 'string' ||
+    typeof rawId === 'number';
+  const paramsAreValid =
+    rawParams === undefined ||
+    (rawParams !== null &&
+      typeof rawParams === 'object' &&
+      !Array.isArray(rawParams));
 
   if (
-    !parsed ||
-    typeof parsed !== 'object' ||
-    Array.isArray(parsed) ||
-    (parsed as Record<string, unknown>).jsonrpc !== '2.0' ||
-    typeof (parsed as Record<string, unknown>).id === 'undefined' ||
-    typeof (parsed as Record<string, unknown>).method !== 'string'
+    jsonrpc !== '2.0' ||
+    typeof method !== 'string' ||
+    method.length === 0 ||
+    !idIsValid ||
+    !paramsAreValid
   ) {
     return {
       request: null,
-      error: {
-        statusCode: 400,
-        body: JSON.stringify(errorResponse(null, -32600, 'Invalid Request')),
-        headers: { 'Content-Type': ['application/json'] },
-      },
+      error: jsonHttpResponse(
+        400,
+        errorResponse(
+          typeof rawId === 'string' || typeof rawId === 'number' ? rawId : null,
+          -32600,
+          'Invalid Request'
+        )
+      ),
     };
   }
 
-  return { request: parsed as JsonRpcRequest, error: null };
-}
-
-/* ======================================================================== */
-/* Generic error response (no internal leak)                                */
-/* ======================================================================== */
-
-function genericInternalError(id: string | number | null): WebTriggerResponse {
-  return {
-    statusCode: 500,
-    body: JSON.stringify(errorResponse(id, -32603, 'Internal error')),
-    headers: { 'Content-Type': ['application/json'] },
+  const request: JsonRpcRequest = {
+    jsonrpc: '2.0',
+    method,
   };
+  if (typeof rawId === 'string' || typeof rawId === 'number') {
+    request.id = rawId;
+  }
+  if (rawParams !== undefined) {
+    request.params = rawParams as Record<string, unknown>;
+  }
+
+  return { request, error: null };
 }
 
 /* ======================================================================== */
 /* Tool handlers                                                            */
 /* ======================================================================== */
 
-async function handleCheckPrContext(args: Record<string, unknown>): Promise<unknown> {
-  const issueKey = String(args.issueKey);
+function requireIssueKeyArg(
+  args: Record<string, unknown>,
+  fieldName: string
+): string {
+  try {
+    return requireValidIssueKey(args[fieldName]);
+  } catch (err) {
+    throw new McpProtocolError(
+      -32602,
+      `${fieldName}: ${err instanceof Error ? err.message : 'invalid issue key'}`
+    );
+  }
+}
+
+async function handleCheckPrContext(
+  args: Record<string, unknown>
+): Promise<unknown> {
+  const issueKey = requireIssueKeyArg(args, 'issueKey');
   const context = await getTeamworkGraphContext(issueKey);
   const analysis = scoreRisk(context);
   return mcpContentResult(
@@ -248,6 +352,7 @@ async function handleCheckPrContext(args: Record<string, unknown>): Promise<unkn
         score: analysis.score,
         tier: analysis.tier,
         safeToShip: analysis.tier === 'SAFE_TO_SHIP',
+        source: context.source,
         signals: analysis.breakdown.signals,
         mitigations: analysis.mitigations,
         generatedAt: analysis.generatedAt,
@@ -258,13 +363,16 @@ async function handleCheckPrContext(args: Record<string, unknown>): Promise<unkn
   );
 }
 
-async function handleGetBlockingGraph(args: Record<string, unknown>): Promise<unknown> {
-  const issueKey = String(args.issueKey);
+async function handleGetBlockingGraph(
+  args: Record<string, unknown>
+): Promise<unknown> {
+  const issueKey = requireIssueKeyArg(args, 'issueKey');
   const context = await getTeamworkGraphContext(issueKey);
   return mcpContentResult(
     JSON.stringify(
       {
         issueKey,
+        source: context.source,
         blockers: context.blockers
           .filter((b) => b.issue.statusCategory !== 'Done')
           .map((b) => ({
@@ -294,72 +402,49 @@ async function handleGetBlockingGraph(args: Record<string, unknown>): Promise<un
   );
 }
 
-async function handleTriggerMitigation(args: Record<string, unknown>): Promise<unknown> {
-  const parentIssueKey = String(args.parentIssueKey);
-  const summary = String(args.summary);
-  const ownerAccountId = args.ownerAccountId
-    ? String(args.ownerAccountId)
-    : undefined;
+async function handleTriggerMitigation(
+  args: Record<string, unknown>
+): Promise<unknown> {
+  const parentIssueKey = requireIssueKeyArg(args, 'parentIssueKey');
+
+  const summaryResult = validateSummary(args.summary);
+  if (!summaryResult.valid || !summaryResult.value) {
+    throw new McpProtocolError(
+      -32602,
+      `summary: ${summaryResult.error ?? 'invalid summary'}`
+    );
+  }
+
+  let ownerAccountId: string | undefined;
+  if (
+    args.ownerAccountId !== undefined &&
+    args.ownerAccountId !== null &&
+    args.ownerAccountId !== ''
+  ) {
+    const ownerResult = validateAccountId(args.ownerAccountId);
+    if (!ownerResult.valid || !ownerResult.value) {
+      throw new McpProtocolError(
+        -32602,
+        `ownerAccountId: ${ownerResult.error ?? 'invalid account ID'}`
+      );
+    }
+    ownerAccountId = ownerResult.value;
+  }
 
   const context = await getTeamworkGraphContext(parentIssueKey);
   const analysis = scoreRisk(context);
-
-  const parentResponse = await API.asApp().requestJira(
-    route`/rest/api/3/issue/${parentIssueKey}?fields=id,key,project`
-  );
-  const parentJson = (await parentResponse.json()) as {
-    id: string;
-    key: string;
-    project: { key: string; id: string };
-  };
-
-  const fields: Record<string, unknown> = {
-    project: { key: parentJson.project.key },
-    summary,
-    issuetype: { name: 'Sub-task' },
-    parent: { id: parentJson.id },
-    description: {
-      type: 'doc',
-      version: 1,
-      content: [
-        {
-          type: 'paragraph',
-          content: [
-            {
-              type: 'text',
-              text: 'Auto-created by ShipGuard mitigation gate from IDE. Resolve before shipping.',
-            },
-          ],
-        },
-      ],
-    },
-  };
-
-  if (ownerAccountId) {
-    fields['assignee'] = { accountId: ownerAccountId };
-  }
-
-  const createResponse = await API.asApp().requestJira(
-    route`/rest/api/3/issue`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ fields }),
-    }
-  );
-
-  const createJson = (await createResponse.json()) as {
-    id: string;
-    key: string;
-  };
+  const creation = await createMitigationSubtask({
+    parentIssueKey,
+    summary: summaryResult.value,
+    ownerAccountId,
+  });
 
   return mcpContentResult(
     JSON.stringify(
       {
-        subtaskKey: createJson.key,
-        success: true,
+        issueKey: parentIssueKey,
+        subtaskKey: creation.subtaskKey,
+        success: creation.success,
         score: analysis.score,
         tier: analysis.tier,
       },
@@ -367,6 +452,22 @@ async function handleTriggerMitigation(args: Record<string, unknown>): Promise<u
       2
     )
   );
+}
+
+async function dispatchTool(
+  name: string,
+  args: Record<string, unknown>
+): Promise<unknown> {
+  switch (name) {
+    case 'shipguard_check_pr_context':
+      return handleCheckPrContext(args);
+    case 'shipguard_get_blocking_graph':
+      return handleGetBlockingGraph(args);
+    case 'shipguard_trigger_mitigation':
+      return handleTriggerMitigation(args);
+    default:
+      throw new McpProtocolError(-32602, `Unknown tool: ${name}`);
+  }
 }
 
 /* ======================================================================== */
@@ -378,11 +479,7 @@ export async function mcpHandler(
 ): Promise<WebTriggerResponse> {
   // Fail-closed authentication
   if (!verifyBearerToken(req.headers)) {
-    return {
-      statusCode: 401,
-      body: JSON.stringify({ error: 'Unauthorized' }),
-      headers: { 'Content-Type': ['application/json'] },
-    };
+    return jsonHttpResponse(401, { error: 'Unauthorized' });
   }
 
   // Payload size limit (DoS protection)
@@ -393,14 +490,18 @@ export async function mcpHandler(
 
   const { request, error } = parseJsonRpcRequest(req.body);
   if (error || !request) {
-    return error ?? {
-      statusCode: 400,
-      body: JSON.stringify(errorResponse(null, -32600, 'Invalid Request')),
-      headers: { 'Content-Type': ['application/json'] },
-    };
+    return (
+      error ??
+      jsonHttpResponse(400, errorResponse(null, -32600, 'Invalid Request'))
+    );
   }
 
   const { id, method, params } = request;
+
+  // JSON-RPC notifications (no id) are acknowledged with HTTP 202 and no body.
+  if (id === undefined) {
+    return emptyAcceptedResponse();
+  }
 
   try {
     let result: unknown;
@@ -420,56 +521,58 @@ export async function mcpHandler(
         break;
 
       case 'notifications/initialized':
-        // MCP client notification — acknowledge with 202, no JSON-RPC response required
-        return {
-          statusCode: 202,
-          body: '',
-          headers: { 'Content-Type': ['application/json'] },
-        };
+        return emptyAcceptedResponse();
 
       case 'tools/list':
         result = { tools: MCP_TOOLS };
         break;
 
       case 'tools/call': {
-        const toolParams = params as McpToolCallParams | undefined;
-        if (!toolParams || typeof toolParams.name !== 'string') {
-          throw new Error('Invalid tools/call params');
+        if (!params || typeof params['name'] !== 'string') {
+          throw new McpProtocolError(
+            -32602,
+            'tools/call requires a string tool name'
+          );
         }
-
-        switch (toolParams.name) {
-          case 'shipguard_check_pr_context':
-            result = await handleCheckPrContext(
-              toolParams.arguments as Record<string, unknown>
-            );
-            break;
-          case 'shipguard_get_blocking_graph':
-            result = await handleGetBlockingGraph(
-              toolParams.arguments as Record<string, unknown>
-            );
-            break;
-          case 'shipguard_trigger_mitigation':
-            result = await handleTriggerMitigation(
-              toolParams.arguments as Record<string, unknown>
-            );
-            break;
-          default:
-            throw new Error(`Unknown tool: ${toolParams.name}`);
+        const toolName = params['name'];
+        const rawArgs = params['arguments'] ?? {};
+        if (
+          rawArgs === null ||
+          typeof rawArgs !== 'object' ||
+          Array.isArray(rawArgs)
+        ) {
+          throw new McpProtocolError(
+            -32602,
+            'tools/call arguments must be an object'
+          );
+        }
+        try {
+          result = await dispatchTool(
+            toolName,
+            rawArgs as Record<string, unknown>
+          );
+        } catch (err) {
+          if (err instanceof McpProtocolError) {
+            throw err;
+          }
+          // Return tool execution failures as MCP tool results with isError=true.
+          result = mcpErrorContentResult(
+            err instanceof Error ? err.message : 'Tool execution failed'
+          );
         }
         break;
       }
 
       default:
-        throw new Error(`Unknown method: ${method}`);
+        throw new McpProtocolError(-32601, `Method not found: ${method}`);
     }
 
-    return {
-      statusCode: 200,
-      body: JSON.stringify(successResponse(id, result)),
-      headers: { 'Content-Type': ['application/json'] },
-    };
+    return jsonHttpResponse(200, successResponse(id, result));
   } catch (err) {
-    // Generic error message — never leak stack traces, internal URLs, or env vars
-    return genericInternalError(id);
+    if (err instanceof McpProtocolError) {
+      return jsonHttpResponse(200, errorResponse(id, err.code, err.message));
+    }
+    // Generic internal error — never leak stack traces, internal URLs, or env vars
+    return jsonHttpResponse(500, errorResponse(id, -32603, 'Internal error'));
   }
 }

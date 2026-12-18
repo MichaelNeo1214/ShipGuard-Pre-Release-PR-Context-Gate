@@ -13,31 +13,40 @@ import {
   GetMcpConfigSnippetOutput,
   PostGateReportToJiraInput,
   PostGateReportToJiraOutput,
+  MAX_SUMMARY_LENGTH,
 } from '../types/shipguard';
+import { SHIPGUARD_MCP_ENDPOINT_URL } from '../config/constants';
 
 const resolver = new Resolver();
 
-/**
- * Resolve the issue key from the resolver request.
- * Falls back to request.context.extension.issue.key when payload.issueKey is omitted.
- */
-function resolveIssueKey(request: Request<{ issueKey?: string }>): string | undefined {
-  const payload = request.payload as { issueKey?: string };
-  if (payload?.issueKey) {
-    return payload.issueKey;
-  }
-  return request.context?.extension?.issue?.key;
+interface IssueKeyPayload {
+  issueKey?: string;
 }
 
 /**
- * getGateAnalysis — bind to Forge UI Kit panel for Member 2.
- * Returns the full GateAnalysisResult for display in the UI.
- * Falls back to context issue key when payload.issueKey is omitted.
+ * Resolve the issue key from the resolver request payload or from the
+ * Forge issue panel context when the payload omits it.
+ */
+function resolveIssueKey(request: Request<IssueKeyPayload>): string | undefined {
+  const payload = request.payload;
+  if (payload && typeof payload.issueKey === 'string' && payload.issueKey.trim()) {
+    return payload.issueKey.trim();
+  }
+  const context = request.context as
+    | { extension?: { issue?: { key?: string } } }
+    | undefined;
+  return context?.extension?.issue?.key;
+}
+
+/**
+ * getGateAnalysis — returns the full GateAnalysisResult for the issue panel.
  */
 resolver.define<GetGateAnalysisInput, GetGateAnalysisOutput>(
   'getGateAnalysis',
   async (request: Request<GetGateAnalysisInput>) => {
-    const issueKey = resolveIssueKey(request as unknown as Request<{ issueKey?: string }>);
+    const issueKey = resolveIssueKey(
+      request as unknown as Request<IssueKeyPayload>
+    );
     if (!issueKey) {
       throw new Error('No issueKey provided in payload or resolver context');
     }
@@ -48,33 +57,52 @@ resolver.define<GetGateAnalysisInput, GetGateAnalysisOutput>(
 );
 
 /**
- * executeMitigation — bind to Forge UI Kit action button for Member 2.
- * Creates a mitigation subtask via the Rovo action handler.
+ * executeMitigation — recomputes the gate server-side (never trusts client
+ * analysis) and creates a mitigation subtask through the validated Rovo action.
  */
 resolver.define<ExecuteMitigationInput, ExecuteMitigationOutput>(
   'executeMitigation',
   async (request: Request<ExecuteMitigationInput>) => {
     const input = request.payload;
+    if (!input || typeof input.parentIssueKey !== 'string') {
+      throw new Error('parentIssueKey is required');
+    }
+
+    const graphContext = await getTeamworkGraphContext(input.parentIssueKey);
+    const analysis = scoreRisk(graphContext);
+
+    const requestedOwner =
+      typeof input.ownerAccountId === 'string' && input.ownerAccountId.trim()
+        ? input.ownerAccountId.trim()
+        : undefined;
+    const ownerAccountId =
+      requestedOwner ?? analysis.evidence.owners[0]?.accountId;
+
+    const summary = (
+      analysis.mitigations[0]?.step ??
+      `Resolve release gate risks for ${analysis.issueKey}`
+    )
+      .trim()
+      .slice(0, MAX_SUMMARY_LENGTH);
+
     const result = await rovoCreateMitigationSubtask({
       parentIssueKey: input.parentIssueKey,
-      summary:
-        input.analysis.mitigations[0]?.step ??
-        `Mitigate risks for ${input.parentIssueKey}`,
-      ownerAccountId: input.ownerAccountId,
+      summary,
+      ...(ownerAccountId ? { ownerAccountId } : {}),
     });
     return { subtaskKey: result.subtaskKey, success: result.success };
   }
 );
 
 /**
- * postReportToJira — bind to Forge UI Kit action button for Member 2.
- * Posts the ADF risk audit comment on the target Jira issue directly.
- * Falls back to context issue key when payload.issueKey is omitted.
+ * postReportToJira — posts the ADF risk audit comment on the target issue.
  */
 resolver.define<PostGateReportToJiraInput, PostGateReportToJiraOutput>(
   'postReportToJira',
   async (request: Request<PostGateReportToJiraInput>) => {
-    const issueKey = resolveIssueKey(request as unknown as Request<{ issueKey?: string }>);
+    const issueKey = resolveIssueKey(
+      request as unknown as Request<IssueKeyPayload>
+    );
     if (!issueKey) {
       throw new Error('No issueKey provided in payload or resolver context');
     }
@@ -83,22 +111,20 @@ resolver.define<PostGateReportToJiraInput, PostGateReportToJiraOutput>(
 );
 
 /**
- * getMcpConfigSnippet — returns a copy-paste MCP client config snippet
- * plus the webtrigger endpoint URL for Member 2's UI Kit MCP config panel.
+ * getMcpConfigSnippet — returns an HTTP MCP client config snippet with a
+ * redacted bearer token placeholder (never the live secret value).
  */
 resolver.define<unknown, GetMcpConfigSnippetOutput>(
   'getMcpConfigSnippet',
   async () => {
-    const endpointUrl = 'https://api.atlassian.com/mcp';
+    const endpointUrl = SHIPGUARD_MCP_ENDPOINT_URL;
     const snippet = JSON.stringify(
       {
         servers: {
           shipguard: {
-            command: 'npx',
-            args: ['mcp-remote-client', endpointUrl],
-            env: {
-              SHIPGUARD_MCP_ENDPOINT: endpointUrl,
-              SHIPGUARD_MCP_BEARER_TOKEN: '<YOUR_SHIPGUARD_MCP_BEARER_TOKEN>',
+            url: endpointUrl,
+            headers: {
+              Authorization: 'Bearer <YOUR_SHIPGUARD_MCP_BEARER_TOKEN>',
             },
           },
         },
