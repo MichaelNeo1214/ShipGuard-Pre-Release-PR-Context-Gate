@@ -23,7 +23,7 @@ A single bearer token authorizes all three MCP tools, including `shipguard_trigg
 
 1. Never commit `mcp.json`, `.env*`, tokens, emails, or real tenant URLs to documentation, screenshots, or videos.
 2. If a bearer token is exposed or suspected exposed, rotate `SHIPGUARD_MCP_BEARER_TOKEN` in Forge variables, redeploy, and update the local `mcp.json` through a private channel.
-3. **Repository history finding:** An earlier commit in this repository's history contained `mcp.json` and `mcp.example.json` with token material and a webtrigger URL. Treat any token from that history as exposed: rotate it and rewrite/scrub Git history before making the repository public. This must be done manually; see `AUDIT_SECURITY_PRIVACY_REPORT.md`.
+3. **Repository history finding:** Earlier commits in this repository's history contain bearer token material in `mcp.json`, `mcp.example.json`, and `manifest.yml` (redacted lengths recorded in `AUDIT_SECURITY_PRIVACY_REPORT.md`). Treat every token from that history as exposed: rotate it and rewrite/scrub Git history before making the repository public, or keep the repository private. This must be done manually; never print the token.
 4. Follow least privilege for Forge and Atlassian account credentials used with `scripts/seed-demo.mjs`. The seeder reads credentials from environment variables and does not persist them.
 
 ## Reporting a Vulnerability

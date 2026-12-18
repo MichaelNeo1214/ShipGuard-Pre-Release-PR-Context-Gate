@@ -79,7 +79,7 @@ MCP Webtrigger (single endpoint: mcpEndpoint)
 
 | ID | Severity | Domain | File:Line | Evidence | Status | Fix / Recommendation |
 |---|---|---|---|---|---|---|
-| H-01 | HIGH | Secrets / Git history | `mcp.json` (untracked), `mcp.example.json`; history commits `9731725...`, `6c0c1e40...` | Redacted history scan: `bearer` length 39 in historical `mcp.json` and `mcp.example.json`; `webtrigger` URL length 69 in historical `mcp.example.json`. Current tree scan: 0 hits. | OPEN / MANUAL | Rotate `SHIPGUARD_MCP_BEARER_TOKEN`, update local `mcp.json` privately, and scrub/squash Git history before making the repo public (or keep private). Do not print the token. |
+| H-01 | HIGH | Secrets / Git history | `mcp.json` (untracked), `mcp.example.json`, `manifest.yml`; history commits `9731725...`, `6c0c1e40...`, `92f4fb5...`, `d90fe13...` | Redacted history scan (added and removed lines, excluding `node_modules`/`dist`): bearer token material in historical `mcp.json` and `mcp.example.json` (commit `9731725...`, matched length 39; token length 32), `mcp.example.json` (commit `6c0c1e40...`, token length 33; later removed in `92f4fb5...`), and `manifest.yml` (commit `d90fe13...`). No real `atlassian.net` URL matched in history. Current tracked-tree scan: 0 secret hits (2 full commit-SHA `hex32` matches in this report only, which are not secrets). | OPEN / MANUAL | Rotate `SHIPGUARD_MCP_BEARER_TOKEN`, update local `mcp.json` privately, and scrub/squash Git history before making the repo public (or keep private). Do not print the token. |
 | H-02 | HIGH | AuthZ / Confused deputy | `src/resolvers/uiBridge.ts:32-58,108-149` | Resolver previously preferred payload issue key and trusted client-supplied owner; now context key is authoritative, mismatches rejected, and owner is derived server-side (`:133-135`). | FIXED | Keep context binding; test in live Jira panel. |
 | H-03 | HIGH | AI/MCP safety / Integrity | `src/types/shipguard.ts:126`, `src/services/riskScorer.ts:250`, `src/frontend/index.tsx:262-265`, `src/rovo/actions.ts:93` | UI/Rovo/ADF previously did not label mock vs live; `source` now included and displayed/posted. | FIXED | Confirm source label in live panel and ADF comment. |
 | H-04 | HIGH | Prompt injection / Sanitization | `src/utils/inputValidation.ts:39-42,136,165-177` | Bidi overrides and zero-width chars were not stripped; now sanitized and rejected in summaries; template markers neutralized. | FIXED | Validate live Rovo prompt-injection behavior manually. |
@@ -110,17 +110,19 @@ MCP Webtrigger (single endpoint: mcpEndpoint)
 
 ## 6. Redacted Git History Scan Summary
 
-Scan rules (matched values never printed): `email`, `atlassian_token`, `github_token`, `aws_key`, `private_key`, `bearer`, `hex32`, `atlassian_url`, `webtrigger`.
+Scan rules (matched values never printed): `private_key`, `atlassian_token`, `github_token`, `aws_key`, `bearer`, `hex32`, `email`, `atlassian_url`, `webtrigger`. History scan reviewed added and removed lines and excluded historical `node_modules/` and `dist/` paths.
 
-- **Current tracked files + new artifacts:** `0` hits across all rules.
-- **History added lines:**
-  - `bearer`: 2 hits in commit `9731725518e7a35921ecc87b56f167719855f324`, files `mcp.json` and `mcp.example.json`, matched length 39 each. Treat as exposed; rotate and scrub.
-  - `webtrigger`: 1 hit in commit `6c0c1e40c9739596916d0809de629a4f55acc320`, file `mcp.example.json`, matched length 69. Treat URL as exposed/private.
-  - `email`: 70 history hits overall; most are in historical `node_modules/` and package metadata. One is in historical `dist/services/teamworkGraph.js` (matched length 22); review/remove if it is a real address. Current source/docs have no email matches.
-  - `atlassian_url`: 1 hit in historical `node_modules/@forge/util/.../README.md`; not a secret.
-  - `hex32`: 702 hits mostly historical `node_modules/` and lock/hash metadata; no current matches.
+- **Current tracked files + new artifacts (2026-12-18):** `0` secret hits. Two `hex32` matches are the full commit SHAs cited in this report, which are not secrets.
+- **History hits (redacted):**
+  - `9731725...` | `mcp.json` | line 6 | added | `bearer` | matched length 39 (token length 32)
+  - `9731725...` | `mcp.example.json` | line 6 | added | `bearer` | matched length 39 (token length 32)
+  - `6c0c1e40...` | `mcp.example.json` | line 6 | removed | `bearer` | matched length 39 (token length 33)
+  - `92f4fb5...` | `mcp.example.json` | line 6 | removed | `bearer` | matched length 39
+  - `d90fe13...` | `manifest.yml` | removed line | `bearer` | matched length 39
+  - `atlassian_url` / `webtrigger` URL matches in history (excluding `node_modules`/`dist`): `0`. File-content check of historical `mcp.example.json` confirmed no real `atlassian.net` URL (placeholder only).
+  - `email`: 2 history hits in historical `src/services/teamworkGraph.ts`; current source/docs have no email matches.
   - `atlassian_token`, `github_token`, `aws_key`, `private_key`: `0` hits.
-- **History hygiene:** commit `9731725...` also added `node_modules/` and `dist/` to history; current `git ls-files` is clean. Consider a fresh/squashed public repository if those historical artifacts must not ship.
+- **History hygiene:** commit `9731725...` also added `node_modules/` and `dist/` to history; current `git ls-files` is clean (23 tracked files, no `mcp.json`, `node_modules`, or `dist`). Consider a fresh/squashed public repository if those historical artifacts must not ship.
 - **Author metadata:** 10 commits contain 2 distinct personal email addresses (not printed). Treat as PII; user decision whether to rewrite before public release.
 - **No destructive Git actions were run.** No `git push`, history rewrite, reset, or secret file read occurred.
 
@@ -152,10 +154,10 @@ Scan rules (matched values never printed): `email`, `atlassian_token`, `github_t
 | Dependency audit | `npm audit --json` | exit `0`; all severity counts `0` |
 | Manifest validation | `@forge/manifest` `validate(false, 'manifest.yml')` | `{"success":true,"errors":[]}` |
 | Manifest encoding | UTF-8, no BOM, no non-ASCII | `bom:false`, `nonAscii:0` |
-| Offline smoke | 265 assertions on `dist/index.js` (temp script removed) | `passed: 265`, `failed: 0`, exit `0` |
+| Offline smoke | 44 assertions on `dist/index.js` (temp script removed) | `passed: 44`, `failed: 0`, exit `0` |
 | `forge lint` / deploy / install / webtrigger / live MCP | Not run | Forge CLI has no stored login; `FORGE_EMAIL`/`FORGE_API_TOKEN` unset; `ATLASSIAN_EMAIL`/`ATLASSIAN_API_TOKEN` unset. |
 
-**Smoke coverage:** auth `401` (missing, wrong, short configured, missing configured, lowercase scheme, double space, trailing token/space, non-Bearer, query-string token), case-insensitive header success, `initialize` `200`/`2024-11-05`, notifications `202`, `tools/list` 3 strict schemas, `shipguard_check_pr_context` (`20 / BLOCKED / false / mock`, 3 signals), `shipguard_get_blocking_graph` (`PROJ-100`, page `123456789`, drift 47), `shipguard_trigger_mitigation` with offline stubbed Jira (subtask `PROJ-102`, auto owner), invalid issue keys/summary/bidi/owner/unknown tool/extra args, unknown method `-32601`, invalid envelope `400/-32600`, null id rejection, parse error `400/-32700`, multi-byte UTF-8 >100 KB `413`, 500-level nesting + prototype pollution strip, resolver context mismatch rejection/fallback, client owner ignored, ADF `Data Source: mock`, MCP snippet placeholder, risk boundaries `100/80/50/45/30/25/0`, live adapter NaN-date and no-component owner behavior, seeder HTTP/loopback/private/credential guards, audit logs JSON without token/issue key.
+**Smoke coverage (44 checks, 2026-12-18):** auth `401` (missing header, wrong token, malformed scheme, double space, trailing token, lowercase scheme, query-string/body-only token, short configured token, missing configured token), case-insensitive header success, `initialize` `200`/`2024-11-05`, notifications `202`, `tools/list` 3 strict schemas with `additionalProperties: false`, `shipguard_check_pr_context` (`PROJ-101` -> `20 / BLOCKED / false / mock`, 3 signals), `shipguard_get_blocking_graph` (`PROJ-100`, page `123456789`, drift 47), `shipguard_trigger_mitigation` with offline stubbed Jira (subtask `PROJ-102`, auto owner, summary <= 255), invalid issue key/summary with bidi/invalid owner/extra arg/unknown tool generic errors without reflection, unknown method `-32601`, invalid envelope `400/-32600`, parse error `400/-32700`, unknown notification `202`, multi-byte UTF-8 >100 KB `413`, 500-level nesting + prototype pollution strip, untrusted-text control/bidi/zero-width/template-marker stripping, resolver context-bound success and mismatch rejection for read and write, client owner ignored, MCP snippet placeholder with no token, risk scores `100/80/55/50/45/20/0` and tier mapping, NaN-date context determinism, seeder loopback/HTTP/credential URL rejection, audit-log JSON without token or issue key.
 
 ## 9. Manual / Organizational Checklist
 

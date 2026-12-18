@@ -246,7 +246,7 @@ All commands must exit `0`. `npm audit` passes with zero vulnerabilities at all 
 - [ ] `forge lint` exits `0`.
 - [ ] `npm audit` exits `0` (zero vulnerabilities at all severities; see `README.md` section 12).
 - [ ] Read `AUDIT_SECURITY_PRIVACY_REPORT.md`, `SECURITY.md`, and `PRIVACY.md`; replace contact placeholders.
-- [ ] Rotate `SHIPGUARD_MCP_BEARER_TOKEN` and scrub Git history (or keep the repository private) before publishing, because an earlier commit in this repository's history contained `mcp.json`/`mcp.example.json` token material. Do not print the token while doing this.
+- [ ] Rotate `SHIPGUARD_MCP_BEARER_TOKEN` and scrub Git history (or keep the repository private) before publishing, because earlier commits in this repository's history contain bearer token material in `mcp.json`, `mcp.example.json`, and `manifest.yml` (redacted lengths only in `AUDIT_SECURITY_PRIVACY_REPORT.md`). Do not print the token while doing this.
 - [ ] Final `forge deploy -e development --non-interactive` exits `0`.
 - [ ] `forge install --upgrade` completed for both Jira and Confluence.
 - [ ] `forge install list -e development --json` shows both products up to date.
