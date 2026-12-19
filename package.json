@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "ShipGuard — Pre-Release & PR Context Gate (Forge + Rovo + MCP)",
   "main": "dist/index.js",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "build": "tsc",
