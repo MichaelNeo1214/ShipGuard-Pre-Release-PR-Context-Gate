@@ -689,7 +689,7 @@ async function fetchLiveConfluencePages(
   try {
     const cql = `text ~ "${escapeQueryLiteral(issueKey)}"`;
     const response = await API.asApp().requestConfluence(
-      route`/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=20`,
+      route`/wiki/rest/api/content/search?cql=${cql}&limit=20`,
       { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
     );
     if (!response.ok) {
@@ -717,7 +717,7 @@ async function fetchLiveIncidents(
   try {
     const jql = 'labels = "shipguard-incident" ORDER BY created DESC';
     const response = await API.asApp().requestJira(
-      route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=summary,status,labels,created,components&maxResults=50`,
+      route`/rest/api/3/search/jql?jql=${jql}&fields=summary,status,labels,created,components&maxResults=50`,
       { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
     );
     if (!response.ok) {

@@ -308,17 +308,19 @@ export async function createMitigationSubtask(input: {
       { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
     );
     ensureOk(parentResponse, 'Parent issue lookup');
+    // Jira returns requested fields under `fields`, not at the top level.
     const parentJson = (await parentResponse.json()) as {
       id?: string;
       key?: string;
-      project?: { key?: string; id?: string };
+      fields?: { project?: { key?: string; id?: string } };
     };
+    const parentProjectKey = parentJson.fields?.project?.key;
 
-    if (!parentJson.id || !parentJson.key || !parentJson.project?.key) {
+    if (!parentJson.id || !parentJson.key || !parentProjectKey) {
       throw new Error('Parent issue is missing required fields');
     }
 
-    const projectKey = requireValidProjectKey(parentJson.project.key);
+    const projectKey = requireValidProjectKey(parentProjectKey);
     const subtaskTypeId = await resolveSubtaskIssueTypeId(projectKey);
 
     const fields: Record<string, unknown> = {
