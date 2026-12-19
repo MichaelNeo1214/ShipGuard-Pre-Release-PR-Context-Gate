@@ -28,9 +28,7 @@ A single bearer token authorizes all three MCP tools, including `shipguard_trigg
 
 ## Reporting a Vulnerability
 
-Replace `<YOUR_SECURITY_CONTACT_EMAIL>` with your real security contact before publishing this repository or the Devpost submission.
-
-Report suspected vulnerabilities privately to `<YOUR_SECURITY_CONTACT_EMAIL>`. Include the affected surface, reproduction steps, and impact. Do not include live bearer tokens, Atlassian API tokens, or private tenant data in the report.
+Report suspected vulnerabilities privately to `Fluxxanoire@proton.me`. Include the affected surface, reproduction steps, and impact. Do not include live bearer tokens, Atlassian API tokens, or private tenant data in the report.
 
 ## Manual and Organizational Actions
 

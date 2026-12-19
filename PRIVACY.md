@@ -35,8 +35,8 @@ ShipGuard shares data only with the customer's own Atlassian Jira and Confluence
 
 ## Data Subject Rights
 
-Because ShipGuard does not store data, there is no ShipGuard-side data copy to export or erase. The customer's Atlassian site administrator can manage workspace data and uninstall the app. Uninstalling the app stops all processing and leaves no stored ShipGuard data. For assistance, contact `<YOUR_PRIVACY_CONTACT_EMAIL>`.
+Because ShipGuard does not store data, there is no ShipGuard-side data copy to export or erase. The customer's Atlassian site administrator can manage workspace data and uninstall the app. Uninstalling the app stops all processing and leaves no stored ShipGuard data. For assistance, contact `Fluxxanoire@proton.me`.
 
 ## Contact and Changes
 
-Replace `<YOUR_PRIVACY_CONTACT_EMAIL>` with your real privacy contact before publishing. Update this notice and `AUDIT_SECURITY_PRIVACY_REPORT.md` if the app's data access, storage, logging, or third-party integrations change.
+Update this notice and `AUDIT_SECURITY_PRIVACY_REPORT.md` if the app's data access, storage, logging, or third-party integrations change.
