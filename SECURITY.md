@@ -33,7 +33,6 @@ Report suspected vulnerabilities privately to `Fluxxanoire@proton.me`. Include t
 ## Manual and Organizational Actions
 
 - Rotate any token found in Git history and scrub/squash history before public release.
-- Add a `LICENSE` file and a matching `package.json` license field before making the repository public.
 - Review `iframe-resizer@4.4.5`'s `postinstall` script if your collaboration policy requires install scripts to be disabled.
 - Perform live Forge lint/deploy/install and live MCP smoke tests before submission.
 - This repository makes no claim of formal certification, penetration testing, or Marketplace approval.

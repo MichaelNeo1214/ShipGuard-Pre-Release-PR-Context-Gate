@@ -536,6 +536,6 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 
 ### License and collaboration
 
-- `package.json` is marked `private` and has no `license` field; no `LICENSE` file is present yet. Choose a license and add `LICENSE` (and a matching `license` field) before making the repository public for submission, using your own team name as the copyright holder.
+- ShipGuard is released under the MIT License (see `LICENSE`); `package.json` declares `"license": "MIT"` and stays `private` so it is never published to npm by accident.
 - Add submission collaborators in the Atlassian Developer Console and in the Git hosting repository as required by Codegeist rules.
 - Do not commit `.env`, `mcp.json`, or real tokens while collaborating.

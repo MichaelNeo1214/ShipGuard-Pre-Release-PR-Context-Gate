@@ -190,7 +190,7 @@ Before pushing to a public repository:
 - [ ] Rotate the bearer token (section 4).
 - [ ] Scrub/squash Git history or create a fresh clean public repository (manual decision; no history rewrite has been done here).
 - [ ] Decide whether to rewrite historical author email metadata (2 distinct addresses in 10 commits).
-- [ ] Add a real `LICENSE` file and matching `package.json` `license` field with your own copyright holder name.
+- [x] Add a real `LICENSE` file (MIT) and matching `package.json` `license` field.
 - [x] Replace the security and privacy contact placeholders in `SECURITY.md` and `PRIVACY.md`.
 - [ ] Review `iframe-resizer@4.4.5` `postinstall` script if your policy requires it.
 
