@@ -7,8 +7,9 @@
  *   $env:SHIPGUARD_MCP_BEARER_TOKEN = '0123456789abcdef'  // test-only value
  *   node scripts/verify-edge-cases.mjs
  *
- * This script never calls a live Atlassian site. Jira/Confluence writes are not
- * exercised; read paths use the deterministic mock provider.
+ * This script never calls a live Atlassian site. Read paths use the deterministic
+ * mock provider; the duplicate-guard check stubs the Jira client in memory and
+ * exercises only the existing-subtask early return (no Jira write is sent).
  */
 
 import { createRequire } from 'node:module';
@@ -18,6 +19,7 @@ const { mcpHandler } = require('../dist/mcp/server');
 const { resolver } = require('../dist/resolvers/uiBridge');
 const { getTeamworkGraphContext } = require('../dist/services/teamworkGraph');
 const { scoreRisk } = require('../dist/services/riskScorer');
+const { createMitigationSubtask } = require('../dist/rovo/actions');
 const validation = require('../dist/utils/inputValidation');
 
 function assert(condition, message) {
@@ -126,7 +128,7 @@ async function main() {
     );
   });
 
-  await check('MCP tools/list returns three strict schemas', async () => {
+  await check('MCP tools/list returns three strict annotated schemas', async () => {
     const res = await mcpHandler(
       request({ body: '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' })
     );
@@ -136,9 +138,24 @@ async function main() {
       tools.every((tool) => tool.inputSchema.additionalProperties === false),
       'all tool schemas must set additionalProperties=false'
     );
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
+    for (const readOnlyTool of [
+      'shipguard_check_pr_context',
+      'shipguard_get_blocking_graph',
+    ]) {
+      const annotations = byName[readOnlyTool].annotations;
+      assert(annotations && annotations.readOnlyHint === true, `${readOnlyTool} readOnlyHint`);
+      assert(annotations.destructiveHint === false, `${readOnlyTool} destructiveHint`);
+      assert(annotations.idempotentHint === true, `${readOnlyTool} idempotentHint`);
+      assert(annotations.openWorldHint === false, `${readOnlyTool} openWorldHint`);
+    }
+    const writeAnnotations = byName.shipguard_trigger_mitigation.annotations;
+    assert(writeAnnotations && writeAnnotations.readOnlyHint === false, 'trigger readOnlyHint');
+    assert(writeAnnotations.destructiveHint === false, 'trigger destructiveHint');
+    assert(writeAnnotations.idempotentHint === true, 'trigger idempotentHint');
   });
 
-  await check('MCP check context returns 20/BLOCKED in mock mode', async () => {
+  await check('MCP check context returns matrix, warnings, PR summary in mock mode', async () => {
     const body = JSON.stringify({
       jsonrpc: '2.0',
       id: 3,
@@ -153,6 +170,22 @@ async function main() {
     assert(payload.score === 20, `expected score 20, got ${payload.score}`);
     assert(payload.tier === 'BLOCKED', `expected BLOCKED, got ${payload.tier}`);
     assert(payload.source === 'mock', 'expected mock source');
+    assert(payload.gateChecks.length === 4, 'expected four gate checks');
+    assert(
+      payload.gateChecks.every((check) =>
+        ['PASS', 'FAIL', 'UNAVAILABLE'].includes(check.status)
+      ),
+      'unexpected gate status value'
+    );
+    assert(
+      payload.warnings.some((warning) => warning.startsWith('MOCK DEMO')),
+      'expected MOCK DEMO warning'
+    );
+    assert(
+      typeof payload.prSummaryMarkdown === 'string' &&
+        payload.prSummaryMarkdown.includes('### Four-check gate matrix'),
+      'expected PR summary markdown'
+    );
   });
 
   await check('MCP rejects invalid issue key with -32602', async () => {
@@ -206,10 +239,10 @@ async function main() {
   });
 
   // ---- Risk/graph edge cases --------------------------------------------
-  await check('PROJ-101 keeps 20/BLOCKED with 20 linked entities', async () => {
+  await check('PROJ-101 keeps 20/BLOCKED with 21 linked entities', async () => {
     const graph = await getTeamworkGraphContext('PROJ-101');
     const analysis = scoreRisk(graph);
-    assert(graph.workspaceEntities.length === 20, 'expected 20 workspace entities');
+    assert(graph.workspaceEntities.length === 21, 'expected 21 workspace entities');
     assert(analysis.score === 20 && analysis.tier === 'BLOCKED', 'expected 20/BLOCKED');
     assert(
       analysis.evidence.blockers.filter((b) => b.issue.statusCategory !== 'Done').length === 1,
@@ -218,10 +251,114 @@ async function main() {
     assert(analysis.evidence.staleAdrs.length === 1, 'only ADR-014 should be stale');
   });
 
+  await check('mock fixtures cover REVIEW_REQUIRED and SAFE_TO_SHIP tiers', async () => {
+    const review = scoreRisk(await getTeamworkGraphContext('PROJ-102'));
+    const safe = scoreRisk(await getTeamworkGraphContext('PROJ-103'));
+    assert(review.score === 55 && review.tier === 'REVIEW_REQUIRED', 'PROJ-102 tier');
+    assert(safe.score === 100 && safe.tier === 'SAFE_TO_SHIP', 'PROJ-103 tier');
+    assert(
+      review.gateChecks.some((check) => check.status === 'FAIL') &&
+        safe.gateChecks.every((check) => check.status === 'PASS'),
+      'gate matrix does not match tiers'
+    );
+  });
+
+  await check('UNAVAILABLE check downgrades SAFE_TO_SHIP to REVIEW_REQUIRED', async () => {
+    const graph = await getTeamworkGraphContext('PROJ-103');
+    const degraded = {
+      ...graph,
+      unavailableChecks: ['adrFreshness'],
+      warnings: ['Confluence context unavailable; ADR freshness is marked UNAVAILABLE.'],
+    };
+    const analysis = scoreRisk(degraded);
+    assert(analysis.score === 100, 'score should remain 100 when check is skipped');
+    assert(analysis.tier === 'REVIEW_REQUIRED', 'UNAVAILABLE must block certification');
+    const adrCheck = analysis.gateChecks.find((check) => check.id === 'adrFreshness');
+    assert(adrCheck && adrCheck.status === 'UNAVAILABLE', 'ADR check must be UNAVAILABLE');
+    assert(
+      analysis.prSummaryMarkdown.includes('| ADR freshness | **UNAVAILABLE** |'),
+      'PR summary must show UNAVAILABLE check'
+    );
+  });
+
+  await check('PR summary sanitizes untrusted workspace text', async () => {
+    const graph = await getTeamworkGraphContext('PROJ-101');
+    const dirty = JSON.parse(JSON.stringify(graph));
+    dirty.blockers[0].issue.summary =
+      'Bad | cell\n<script>alert(1)</script> ${payload} `tick`';
+    const analysis = scoreRisk(dirty);
+    const summary = analysis.prSummaryMarkdown;
+    assert(!summary.includes('<script>'), 'raw HTML must be escaped');
+    assert(!summary.includes('${payload}'), 'template marker must be neutralized');
+    assert(!summary.includes('`tick`'), 'backtick must be neutralized');
+    assert(
+      summary.includes('Bad | cell \\<script\\>'),
+      'markdown special characters must be escaped on one collapsed line'
+    );
+    assert(
+      summary.includes('&#x24;{payload}') && summary.includes('&#x60;tick&#x60;'),
+      'template markers and backticks must be neutralized'
+    );
+  });
+
   await check('risk scorer clamps at 0 for extreme deductions', async () => {
-    const graph = await getTeamworkGraphContext('PROJ-108');
-    const analysis = scoreRisk(graph);
-    assert(analysis.score >= 0 && analysis.score <= 100, 'score must stay within 0-100');
+    const graph = await getTeamworkGraphContext('PROJ-101');
+    const extreme = {
+      ...graph,
+      blockers: [...graph.blockers, ...graph.blockers, ...graph.blockers],
+    };
+    const analysis = scoreRisk(extreme);
+    assert(analysis.score === 0, `expected score 0, got ${analysis.score}`);
+    assert(analysis.tier === 'BLOCKED', `expected BLOCKED, got ${analysis.tier}`);
+  });
+
+  await check('mitigation duplicate guard returns existing subtask without creating', async () => {
+    const api = require('@forge/api');
+    // TypeScript compiles `import API from '@forge/api'` to `api_1.default`,
+    // so the stub must replace the default export's asApp.
+    const originalAsApp = api.default.asApp;
+    let calls = 0;
+    api.default.asApp = () => ({
+      requestJira: async () => {
+        calls += 1;
+        if (calls > 1) {
+          throw new Error('unexpected second Jira request');
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: '10001',
+            key: 'PROJ-101',
+            fields: {
+              project: { key: 'PROJ' },
+              subtasks: [
+                {
+                  key: 'PROJ-250',
+                  fields: {
+                    summary:
+                      '  resolve   OR close blocking issue PROJ-100 before shipping ',
+                  },
+                },
+              ],
+            },
+          }),
+        };
+      },
+    });
+    try {
+      const result = await createMitigationSubtask({
+        parentIssueKey: 'PROJ-101',
+        summary: 'Resolve or close blocking issue PROJ-100 before shipping',
+        ownerAccountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
+      });
+      assert(calls === 1, `expected one parent lookup, got ${calls}`);
+      assert(result.alreadyExists === true, 'expected alreadyExists=true');
+      assert(result.subtaskKey === 'PROJ-250', 'expected existing subtask key');
+      assert(result.success === true, 'expected success=true');
+    } finally {
+      api.default.asApp = originalAsApp;
+    }
   });
 
   // ---- Input validation --------------------------------------------------

@@ -90,10 +90,26 @@ function buildGateAuditDocument(analysis: GateAnalysisResult): AdfDocument {
     adfParagraph(`Issue: ${analysis.issueKey}`),
     adfParagraph(`Ship Confidence Score: ${analysis.score} / 100`),
     adfParagraph(`Risk Tier: ${analysis.tier}`),
-    adfParagraph(`Data Source: ${analysis.source}`),
+    adfParagraph(
+      `Data Source: ${analysis.source === 'mock' ? 'MOCK DEMO' : 'LIVE WORKSPACE'}`
+    ),
     adfParagraph(`Generated: ${analysis.generatedAt}`),
-    adfHeading('Risk Signals', 3),
+    adfHeading('Gate Checks', 3),
+    adfBulletList(
+      analysis.gateChecks.map(
+        (check) => `${check.label}: ${check.status} - ${check.detail}`
+      )
+    ),
   ];
+
+  if (analysis.warnings.length > 0) {
+    content.push(
+      adfHeading('Context Warnings', 3),
+      adfBulletList(analysis.warnings)
+    );
+  }
+
+  content.push(adfHeading('Risk Signals', 3));
 
   if (analysis.breakdown.signals.length === 0) {
     content.push(adfParagraph('No risk signals detected. All context checks passed.'));
@@ -184,6 +200,18 @@ interface JiraProjectResponse {
   key: string;
   name: string;
   issueTypes: JiraProjectIssueType[];
+}
+
+interface JiraSubtaskSummary {
+  id?: string;
+  key?: string;
+  fields?: {
+    summary?: string;
+  };
+}
+
+function normalizeComparableSummary(value: string): string {
+  return String(value).replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /**
@@ -279,6 +307,48 @@ export async function createMitigationSubtask(input: {
     }
     const sanitizedSummary = summaryResult.value;
 
+    const parentResponse = await API.asApp().requestJira(
+      route`/rest/api/3/issue/${parentKey}?fields=id,key,project,subtasks`,
+      { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
+    );
+    ensureOk(parentResponse, 'Parent issue lookup');
+    // Jira returns requested fields under `fields`, not at the top level.
+    const parentJson = (await parentResponse.json()) as {
+      id?: string;
+      key?: string;
+      fields?: {
+        project?: { key?: string; id?: string };
+        subtasks?: JiraSubtaskSummary[];
+      };
+    };
+    const parentProjectKey = parentJson.fields?.project?.key;
+
+    if (!parentJson.id || !parentJson.key || !parentProjectKey) {
+      throw new Error('Parent issue is missing required fields');
+    }
+
+    // Duplicate guard: a repeat click or retried tool call with the same
+    // summary returns the existing subtask instead of creating another one.
+    const requestedSummary = normalizeComparableSummary(sanitizedSummary);
+    const existingSubtask = (parentJson.fields?.subtasks ?? []).find(
+      (subtask) => {
+        const existingSummary = subtask.fields?.summary;
+        return (
+          typeof existingSummary === 'string' &&
+          normalizeComparableSummary(
+            String(sanitizeUntrustedText(existingSummary))
+          ) === requestedSummary
+        );
+      }
+    );
+    if (existingSubtask?.key) {
+      return {
+        subtaskKey: existingSubtask.key,
+        success: true,
+        alreadyExists: true,
+      };
+    }
+
     let validatedOwnerId: string | undefined;
     if (input.ownerAccountId) {
       const ownerResult = validateAccountId(input.ownerAccountId);
@@ -301,23 +371,6 @@ export async function createMitigationSubtask(input: {
       } catch {
         validatedOwnerId = undefined;
       }
-    }
-
-    const parentResponse = await API.asApp().requestJira(
-      route`/rest/api/3/issue/${parentKey}?fields=id,key,project`,
-      { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
-    );
-    ensureOk(parentResponse, 'Parent issue lookup');
-    // Jira returns requested fields under `fields`, not at the top level.
-    const parentJson = (await parentResponse.json()) as {
-      id?: string;
-      key?: string;
-      fields?: { project?: { key?: string; id?: string } };
-    };
-    const parentProjectKey = parentJson.fields?.project?.key;
-
-    if (!parentJson.id || !parentJson.key || !parentProjectKey) {
-      throw new Error('Parent issue is missing required fields');
     }
 
     const projectKey = requireValidProjectKey(parentProjectKey);
@@ -363,6 +416,10 @@ export async function createMitigationSubtask(input: {
     if (!createJson.key) {
       throw new Error('Mitigation subtask response missing key');
     }
-    return { subtaskKey: createJson.key, success: true };
+    return {
+      subtaskKey: createJson.key,
+      success: true,
+      alreadyExists: false,
+    };
   });
 }

@@ -107,7 +107,7 @@ const MCP_TOOLS: McpTool[] = [
   {
     name: 'shipguard_check_pr_context',
     description:
-      'Evaluates release confidence for a branch/issue key before pushing.',
+      'Evaluates release confidence for a branch/issue key before pushing. Returns the score, tier, four-check gate matrix, warnings, and a deterministic PR summary.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -115,6 +115,13 @@ const MCP_TOOLS: McpTool[] = [
       },
       required: ['issueKey'],
       additionalProperties: false,
+    },
+    annotations: {
+      title: 'Check PR Release Context',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -129,11 +136,18 @@ const MCP_TOOLS: McpTool[] = [
       required: ['issueKey'],
       additionalProperties: false,
     },
+    annotations: {
+      title: 'Get Blocking Context Graph',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
   },
   {
     name: 'shipguard_trigger_mitigation',
     description:
-      'Creates a mitigation Jira subtask for an issue and assigns it to the component owner when available.',
+      'Creates a mitigation Jira subtask for an issue and assigns it to the component owner when available. Reuses an existing subtask with the same summary.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -154,6 +168,13 @@ const MCP_TOOLS: McpTool[] = [
       },
       required: ['parentIssueKey', 'summary'],
       additionalProperties: false,
+    },
+    annotations: {
+      title: 'Trigger Mitigation Subtask',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
     },
   },
 ];
@@ -366,8 +387,11 @@ async function handleCheckPrContext(
         tier: analysis.tier,
         safeToShip: analysis.tier === 'SAFE_TO_SHIP',
         source: analysis.source,
+        gateChecks: analysis.gateChecks,
+        warnings: analysis.warnings,
         signals: analysis.breakdown.signals,
         mitigations: analysis.mitigations,
+        prSummaryMarkdown: analysis.prSummaryMarkdown,
         generatedAt: analysis.generatedAt,
       },
       null,
@@ -408,6 +432,8 @@ async function handleGetBlockingGraph(
             ticketCreated: d.ticketCreated,
             pageLastModified: d.pageLastModified,
           })),
+        warnings: context.warnings ?? [],
+        unavailableChecks: context.unavailableChecks ?? [],
       },
       null,
       2
@@ -458,6 +484,7 @@ async function handleTriggerMitigation(
         issueKey: parentIssueKey,
         subtaskKey: creation.subtaskKey,
         success: creation.success,
+        alreadyExists: creation.alreadyExists,
         score: analysis.score,
         tier: analysis.tier,
         source: context.source,

@@ -146,7 +146,11 @@ resolver.define<ExecuteMitigationInput, ExecuteMitigationOutput>(
         summary,
         ...(ownerAccountId ? { ownerAccountId } : {}),
       });
-      return { subtaskKey: result.subtaskKey, success: result.success };
+      return {
+        subtaskKey: result.subtaskKey,
+        success: result.success,
+        alreadyExists: result.alreadyExists,
+      };
     })
 );
 

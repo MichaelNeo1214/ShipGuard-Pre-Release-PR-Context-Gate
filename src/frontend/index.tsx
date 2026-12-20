@@ -18,6 +18,8 @@ import type {
   ContextDriftSignal,
   ExecuteMitigationOutput,
   GateAnalysisResult,
+  GateCheck,
+  GateCheckStatus,
   GetGateAnalysisOutput,
   GetMcpConfigSnippetOutput,
   IncidentTicket,
@@ -28,12 +30,31 @@ import type {
   WorkspaceEntity,
 } from '../types/shipguard';
 
-type LozengeAppearance = 'success' | 'moved' | 'removed';
+type LozengeAppearance = 'success' | 'moved' | 'removed' | 'default';
 
 const getTierAppearance = (tier: RiskTier): LozengeAppearance => {
   if (tier === 'SAFE_TO_SHIP') return 'success';
   if (tier === 'REVIEW_REQUIRED') return 'moved';
   return 'removed';
+};
+
+const getGateStatusAppearance = (
+  status: GateCheckStatus
+): LozengeAppearance => {
+  if (status === 'PASS') return 'success';
+  if (status === 'FAIL') return 'removed';
+  return 'default';
+};
+
+const getSourceLabel = (source: 'mock' | 'live'): string =>
+  source === 'mock' ? 'MOCK DEMO' : 'LIVE WORKSPACE';
+
+const getVerdictAppearance = (
+  tier: RiskTier
+): 'success' | 'warning' | 'error' => {
+  if (tier === 'SAFE_TO_SHIP') return 'success';
+  if (tier === 'REVIEW_REQUIRED') return 'warning';
+  return 'error';
 };
 
 const getErrorMessage = (err: unknown, fallback: string): string => {
@@ -139,7 +160,11 @@ const App = (): React.ReactElement => {
       );
       const data = unwrapResponse(response);
       if (data?.subtaskKey) {
-        setStatusMessage(`Mitigation subtask created: ${data.subtaskKey}`);
+        setStatusMessage(
+          data.alreadyExists
+            ? `Existing mitigation subtask reused: ${data.subtaskKey} (duplicate guard; no new subtask created).`
+            : `Mitigation subtask created: ${data.subtaskKey}`
+        );
       } else {
         setStatusMessage('Mitigation subtask request completed.');
       }
@@ -245,29 +270,71 @@ const App = (): React.ReactElement => {
     );
   }
 
+  const sourceLabel = getSourceLabel(analysis.source);
+  const failedCheckCount = analysis.gateChecks.filter(
+    (check) => check.status === 'FAIL'
+  ).length;
+  const unavailableCheckCount = analysis.gateChecks.filter(
+    (check) => check.status === 'UNAVAILABLE'
+  ).length;
+  const verdictText =
+    analysis.tier === 'SAFE_TO_SHIP'
+      ? `Score ${analysis.score}/100 meets the ship threshold.`
+      : analysis.tier === 'REVIEW_REQUIRED'
+        ? `Score ${analysis.score}/100 requires review before shipping.`
+        : `Score ${analysis.score}/100 is below the release threshold and is blocked.`;
+
   return (
     <Stack space="space.200">
-      <Box padding="space.150">
+      <Box padding="space.200">
         <Stack space="space.100">
           <Inline space="space.150" alignBlock="center" shouldWrap>
             <Heading as="h3">ShipGuard Release Gate</Heading>
             <Lozenge appearance={getTierAppearance(analysis.tier)}>
               {analysis.tier}
             </Lozenge>
+            <Lozenge
+              appearance={analysis.source === 'mock' ? 'moved' : 'success'}
+            >
+              {sourceLabel}
+            </Lozenge>
           </Inline>
           <Text>
-            <Text as="strong">Ship Confidence Score:</Text> {analysis.score}/100 (
-            {analysis.issueKey})
+            <Text as="strong">Ship Confidence Score:</Text> {analysis.score}/100
+            {' · '}
+            <Text as="strong">Issue:</Text> {analysis.issueKey}
           </Text>
           <Text>
             <Text as="strong">Data source:</Text>{' '}
             {analysis.source === 'mock'
-              ? 'Mock demo data (not live tenant state)'
-              : 'Live Jira/Confluence data'}
+              ? 'MOCK DEMO — deterministic fixture data, not live tenant state'
+              : 'LIVE WORKSPACE — live Jira and Confluence records read on demand'}
           </Text>
           <Text>Evaluated: {formatTimestamp(analysis.generatedAt)}</Text>
         </Stack>
       </Box>
+
+      <SectionMessage
+        appearance={getVerdictAppearance(analysis.tier)}
+        title={`Gate verdict: ${analysis.tier}`}
+      >
+        <Text>
+          {verdictText} {failedCheckCount} failed and {unavailableCheckCount}{' '}
+          unavailable check
+          {failedCheckCount + unavailableCheckCount === 1 ? '' : 's'} across the
+          four-check gate matrix.
+        </Text>
+      </SectionMessage>
+
+      {analysis.warnings.length > 0 && (
+        <SectionMessage appearance="warning" title="Context Warnings">
+          <Stack space="space.050">
+            {analysis.warnings.map((warning: string, idx: number) => (
+              <Text key={`warning-${idx}`}>- {warning}</Text>
+            ))}
+          </Stack>
+        </SectionMessage>
+      )}
 
       {error && (
         <SectionMessage appearance="error" title="Action Failed">
@@ -280,6 +347,39 @@ const App = (): React.ReactElement => {
           <Text>{statusMessage}</Text>
         </SectionMessage>
       )}
+
+      <Box padding="space.150">
+        <Stack space="space.100">
+          <Heading as="h4">
+            Release Gate Matrix ({analysis.gateChecks.length} checks)
+          </Heading>
+          {analysis.gateChecks.map((check: GateCheck) => (
+            <Stack key={check.id} space="space.050">
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Lozenge appearance={getGateStatusAppearance(check.status)}>
+                  {check.status}
+                </Lozenge>
+                <Text as="strong">{check.label}</Text>
+                <Text>- {check.detail}</Text>
+              </Inline>
+              {check.evidence.map((item: string, eIdx: number) => (
+                <Text key={`${check.id}-ev-${eIdx}`}>- {item}</Text>
+              ))}
+            </Stack>
+          ))}
+        </Stack>
+      </Box>
+
+      <Box padding="space.150">
+        <Stack space="space.100">
+          <Heading as="h4">PR Summary (Deterministic Markdown)</Heading>
+          <Text>
+            Sanitized summary generated from this gate result for a pull-request
+            description or release ticket.
+          </Text>
+          <CodeBlock language="text" text={analysis.prSummaryMarkdown} />
+        </Stack>
+      </Box>
 
       <Box padding="space.150">
         <Stack space="space.100">
@@ -366,11 +466,15 @@ const App = (): React.ReactElement => {
 
           {analysis.evidence.owners.length > 0 && (
             <Text>
-              Component owner:{' '}
+              Component owner{analysis.evidence.owners.length > 1 ? 's' : ''}:{' '}
               {analysis.evidence.owners
                 .map(
                   (owner) =>
-                    `${owner.displayName} (${owner.components.join(', ')})`
+                    `${owner.displayName} (${owner.components.join(', ')}) [${
+                      (owner.signedOffFor ?? []).includes(analysis.issueKey)
+                        ? 'signed off'
+                        : 'no sign-off'
+                    }]`
                 )
                 .join('; ')}
             </Text>
@@ -397,7 +501,8 @@ const App = (): React.ReactElement => {
             <Stack space="space.100">
               <Heading as="h4">Connected Context ({analysis.evidence.workspaceEntities.length} entities)</Heading>
               <Text>
-                Linked Jira, Confluence, and owner nodes in the seeded mock workspace.
+                Linked Jira, Confluence, and owner nodes in the mock workspace
+                fixture.
               </Text>
               {analysis.evidence.workspaceEntities.map(
                 (entity: WorkspaceEntity, idx: number) => (

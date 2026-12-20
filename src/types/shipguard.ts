@@ -10,6 +10,22 @@
 
 export type RiskTier = 'SAFE_TO_SHIP' | 'REVIEW_REQUIRED' | 'BLOCKED';
 
+export type GateCheckId =
+  | 'blockers'
+  | 'adrFreshness'
+  | 'incidentHistory'
+  | 'ownerSignOff';
+
+export type GateCheckStatus = 'PASS' | 'FAIL' | 'UNAVAILABLE';
+
+export interface GateCheck {
+  id: GateCheckId;
+  label: string;
+  status: GateCheckStatus;
+  detail: string;
+  evidence: string[];
+}
+
 /* ======================================================================== */
 /* Teamwork Graph entities                                                  */
 /* ======================================================================== */
@@ -54,6 +70,12 @@ export interface ComponentOwner {
   accountId: string;
   displayName: string;
   components: string[];
+  /**
+   * Issue keys for which this owner has an explicit, verified sign-off.
+   * Mock fixtures set this deterministically; live mode populates it only from
+   * an owner-authored Jira comment containing the ShipGuard sign-off marker.
+   */
+  signedOffFor?: string[];
 }
 
 export interface BlockingIssue {
@@ -80,6 +102,10 @@ export interface TeamworkGraphContext {
   workspaceEntities?: WorkspaceEntity[];
   queriedAt: string;
   source: 'mock' | 'live';
+  /** Non-fatal context limitations that the caller must surface to users. */
+  warnings?: string[];
+  /** Gate checks whose upstream data could not be read for this request. */
+  unavailableChecks?: GateCheckId[];
 }
 
 /** A linked node in the demo context graph (used to make the mock workspace visible). */
@@ -126,6 +152,10 @@ export interface GateAnalysisResult {
   score: number;
   tier: RiskTier;
   breakdown: RiskScoreBreakdown;
+  gateChecks: GateCheck[];
+  warnings: string[];
+  /** Deterministic, sanitized Markdown suitable for a pull-request description. */
+  prSummaryMarkdown: string;
   mitigations: MitigationStep[];
   evidence: {
     blockers: BlockingIssue[];
@@ -168,6 +198,7 @@ export interface CreateMitigationSubtaskInput {
 export interface CreateMitigationSubtaskOutput {
   subtaskKey: string;
   success: boolean;
+  alreadyExists: boolean;
 }
 
 /* ======================================================================== */
@@ -203,10 +234,19 @@ export interface JsonRpcErrorResponse {
 
 export type JsonRpcResponse = JsonRpcSuccessResponse | JsonRpcErrorResponse;
 
+export interface McpToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations?: McpToolAnnotations;
 }
 
 export interface McpToolCallParams {
@@ -286,6 +326,7 @@ export interface ExecuteMitigationInput {
 export interface ExecuteMitigationOutput {
   subtaskKey: string;
   success: boolean;
+  alreadyExists: boolean;
 }
 
 export interface GetMcpConfigSnippetOutput {

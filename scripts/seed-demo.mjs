@@ -44,11 +44,12 @@ function normalizeSiteUrl(raw) {
   }
 }
 
-const BASE_URL = normalizeSiteUrl((process.env.ATLASSIAN_SITE || '').trim());
+const RAW_SITE_URL = (process.env.ATLASSIAN_SITE || '').trim();
+const BASE_URL = normalizeSiteUrl(RAW_SITE_URL);
 const EMAIL = process.env.ATLASSIAN_EMAIL || '';
 const API_TOKEN = process.env.ATLASSIAN_API_TOKEN || '';
 
-if (!BASE_URL || !EMAIL || !API_TOKEN) {
+if (!RAW_SITE_URL || !EMAIL || !API_TOKEN) {
   console.error(
     'Missing required env vars: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN'
   );
@@ -65,7 +66,21 @@ const BASIC_AUTH = Buffer.from(`${EMAIL}:${API_TOKEN}`).toString('base64');
 const SPACE_KEY = 'ARCH';
 const PROJECT_KEY = 'PROJ';
 const ADR_TITLE = 'ADR-014: Checkout Service Tokenization';
-const COMPONENT_NAME = 'checkout-core';
+const OWNER_SIGN_OFF_MARKER = 'ShipGuard sign-off';
+const COMPONENT_CONFIGS = [
+  {
+    name: 'checkout-core',
+    description: 'Checkout service release component for ShipGuard demo.',
+  },
+  {
+    name: 'merchant-ui',
+    description: 'Merchant dashboard component for ShipGuard review-tier demo.',
+  },
+  {
+    name: 'catalog-service',
+    description: 'Catalog service component for ShipGuard safe-tier demo.',
+  },
+];
 
 function escapeQueryLiteral(value) {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -168,6 +183,7 @@ async function ensureConfluenceAdr() {
 <p><strong>Title:</strong> Checkout Service Tokenization</p>
 <p><strong>Status:</strong> Accepted</p>
 <p><strong>Date:</strong> 2026-11-01</p>
+<p><strong>Linked issues:</strong> PROJ-101, PROJ-100, PROJ-108</p>
 <h3>Context</h3>
 <p>The checkout service needs to tokenize payment credentials to reduce PCI DSS scope.</p>
 <h3>Decision</h3>
@@ -223,35 +239,39 @@ async function ensureJiraProject(accountId) {
   return project;
 }
 
-async function ensureComponent(project, accountId) {
+async function ensureComponent(project, name, description, accountId) {
   try {
     const components = await fetchAtlassian(
       `/rest/api/3/project/${PROJECT_KEY}/components`
     );
-    const existing = (components || []).find((c) => c.name === COMPONENT_NAME);
+    const existing = (components || []).find((c) => c.name === name);
     if (existing) {
-      console.log(`Jira component ${COMPONENT_NAME} already exists (id: ${existing.id})`);
+      console.log(`Jira component ${name} already exists (id: ${existing.id})`);
       return existing;
     }
-  } catch {
-    // Continue and attempt creation if lookup failed.
+  } catch (err) {
+    // Only a missing components resource may fall through to creation; do not
+    // risk creating duplicates after a transient lookup failure.
+    if (err?.status !== 404) {
+      throw err;
+    }
   }
 
   try {
     const created = await fetchAtlassian('/rest/api/3/component', {
       method: 'POST',
       body: JSON.stringify({
-        name: COMPONENT_NAME,
-        description: 'Checkout service release component for ShipGuard demo.',
+        name,
+        description,
         leadAccountId: accountId,
         project: project.id,
       }),
     });
-    console.log(`Jira component ${COMPONENT_NAME} created (id: ${created.id})`);
+    console.log(`Jira component ${name} created (id: ${created.id})`);
     return created;
   } catch (err) {
     console.warn(
-      `Could not create component ${COMPONENT_NAME}; continuing without it: ${
+      `Could not create component ${name}; continuing without it: ${
         err instanceof Error ? err.message : String(err)
       }`
     );
@@ -337,8 +357,11 @@ async function ensureBlocksLink(blockingIssue, targetIssue) {
       console.log(`${blockingIssue.key} already links to ${targetIssue.key}`);
       return;
     }
-  } catch {
-    // Fall through and attempt to create the link.
+  } catch (err) {
+    // Do not risk creating a duplicate link after a transient lookup failure.
+    if (err?.status !== 404) {
+      throw err;
+    }
   }
 
   // "Blocks" outward description is "blocks": blocker is outward, target is inward.
@@ -351,6 +374,70 @@ async function ensureBlocksLink(blockingIssue, targetIssue) {
     }),
   });
   console.log(`Linked ${blockingIssue.key} as blocking ${targetIssue.key}`);
+}
+
+function textFromBody(body) {
+  if (typeof body === 'string') {
+    return body;
+  }
+  if (Array.isArray(body)) {
+    return body.map(textFromBody).filter(Boolean).join(' ');
+  }
+  if (body && typeof body === 'object') {
+    const parts = [];
+    if (typeof body.text === 'string') {
+      parts.push(body.text);
+    }
+    if (body.content) {
+      parts.push(textFromBody(body.content));
+    }
+    return parts.filter(Boolean).join(' ');
+  }
+  return '';
+}
+
+async function ensureSignOffComment(issueKey, accountId, note) {
+  const markerRegex = /\bshipguard\s+sign[-\s]?off\b/i;
+  try {
+    const data = await fetchAtlassian(
+      `/rest/api/3/issue/${issueKey}/comment?maxResults=100&orderBy=-created`
+    );
+    const existing = (data.comments || []).find(
+      (comment) =>
+        comment.author?.accountId === accountId &&
+        markerRegex.test(textFromBody(comment.body))
+    );
+    if (existing) {
+      console.log(`Owner sign-off comment already exists on ${issueKey}`);
+      return;
+    }
+  } catch (err) {
+    if (err?.status !== 404) {
+      throw err;
+    }
+  }
+
+  await fetchAtlassian(`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    body: JSON.stringify({
+      body: {
+        type: 'doc',
+        version: 1,
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'text',
+                text: `${OWNER_SIGN_OFF_MARKER}: ${note}`,
+              },
+            ],
+          },
+        ],
+      },
+    }),
+  });
+  console.log(`Owner sign-off comment added to ${issueKey}`);
 }
 
 /* ======================================================================== */
@@ -371,18 +458,27 @@ async function main() {
   const adrUrl = `${BASE_URL}/wiki/spaces/${space.key}/pages/${adrPage.id}`;
 
   const project = await ensureJiraProject(myself.accountId);
-  const component = await ensureComponent(project, myself.accountId);
+  const components = {};
+  for (const config of COMPONENT_CONFIGS) {
+    components[config.name] = await ensureComponent(
+      project,
+      config.name,
+      config.description,
+      myself.accountId
+    );
+  }
   const storyType = pickIssueType(project, ['Story', 'Task']);
   const taskType = pickIssueType(project, ['Task', 'Story']);
 
-  const componentFields = component ? { components: [{ id: component.id }] } : {};
+  const componentFields = (name) =>
+    components[name] ? { components: [{ id: components[name].id }] } : {};
 
   const blockingIssue = await ensureJiraIssue({
     project: { key: PROJECT_KEY },
     summary: 'Migrate Auth Token Signing Key',
     issuetype: { id: taskType.id },
     labels: ['shipguard-blocker'],
-    ...componentFields,
+    ...componentFields('checkout-core'),
     description: {
       type: 'doc',
       version: 1,
@@ -406,7 +502,7 @@ async function main() {
     summary: 'P1 Checkout Latency & Timeout Incident',
     issuetype: { id: taskType.id },
     labels: ['shipguard-incident', 'severity-p1', 'component-checkout-core'],
-    ...componentFields,
+    ...componentFields('checkout-core'),
     description: {
       type: 'doc',
       version: 1,
@@ -424,12 +520,12 @@ async function main() {
     },
   });
 
-  const targetIssue = await ensureJiraIssue({
+  const merchantIncidentIssue = await ensureJiraIssue({
     project: { key: PROJECT_KEY },
-    summary: 'Ship Checkout Service v2.4 to Production',
-    issuetype: { id: storyType.id },
-    labels: ['shipguard-release'],
-    ...componentFields,
+    summary: 'P2 Merchant Dashboard Rendering Regression',
+    issuetype: { id: taskType.id },
+    labels: ['shipguard-incident', 'severity-p2', 'component-merchant-ui'],
+    ...componentFields('merchant-ui'),
     description: {
       type: 'doc',
       version: 1,
@@ -439,7 +535,30 @@ async function main() {
           content: [
             {
               type: 'text',
-              text: 'Release checkout service v2.4 to production. Depends on PROJ-100 (auth token key migration).',
+              text: 'P2 incident: merchant dashboard rendered stale balances after the previous deployment.',
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  const targetIssue = await ensureJiraIssue({
+    project: { key: PROJECT_KEY },
+    summary: 'Ship Checkout Service v2.4 to Production',
+    issuetype: { id: storyType.id },
+    labels: ['shipguard-release'],
+    ...componentFields('checkout-core'),
+    description: {
+      type: 'doc',
+      version: 1,
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'Release checkout service v2.4 to production. Depends on the auth token key migration issue.',
             },
           ],
         },
@@ -456,7 +575,63 @@ async function main() {
     },
   });
 
+  const reviewIssue = await ensureJiraIssue({
+    project: { key: PROJECT_KEY },
+    summary: 'Update Merchant Dashboard for v2.4 Release',
+    issuetype: { id: storyType.id },
+    labels: ['shipguard-release'],
+    ...componentFields('merchant-ui'),
+    description: {
+      type: 'doc',
+      version: 1,
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'Release merchant dashboard updates for v2.4. The linked P2 rendering incident and missing owner sign-off require review.',
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  const safeIssue = await ensureJiraIssue({
+    project: { key: PROJECT_KEY },
+    summary: 'Ship Catalog Service v1.8 to Production',
+    issuetype: { id: storyType.id },
+    labels: ['shipguard-release'],
+    ...componentFields('catalog-service'),
+    description: {
+      type: 'doc',
+      version: 1,
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'Release catalog service v1.8 to production after owner sign-off and clean incident and ADR checks.',
+            },
+          ],
+        },
+      ],
+    },
+  });
+
   await ensureBlocksLink(blockingIssue, targetIssue);
+  await ensureSignOffComment(
+    targetIssue.key,
+    myself.accountId,
+    'Checkout Core owner records sign-off for this gate evaluation.'
+  );
+  await ensureSignOffComment(
+    safeIssue.key,
+    myself.accountId,
+    'Catalog Service owner approves shipping v1.8.'
+  );
 
   console.log('\n=== Demo Data Seeded ===');
   console.log(`Confluence Space: ${SPACE_KEY} (${BASE_URL}/wiki/spaces/${SPACE_KEY})`);
@@ -467,7 +642,16 @@ async function main() {
     `P1 Incident: ${incidentIssue.key} - P1 Checkout Latency & Timeout Incident`
   );
   console.log(
-    `Target Issue: ${targetIssue.key} - Ship Checkout Service v2.4 to Production`
+    `P2 Incident: ${merchantIncidentIssue.key} - P2 Merchant Dashboard Rendering Regression`
+  );
+  console.log(
+    `Blocked Target: ${targetIssue.key} - Ship Checkout Service v2.4 to Production`
+  );
+  console.log(
+    `Review Target: ${reviewIssue.key} - Update Merchant Dashboard for v2.4 Release`
+  );
+  console.log(
+    `Safe Target: ${safeIssue.key} - Ship Catalog Service v1.8 to Production`
   );
   console.log(`Link: ${blockingIssue.key} Blocks ${targetIssue.key}`);
 

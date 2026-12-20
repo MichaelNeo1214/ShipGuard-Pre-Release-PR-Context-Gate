@@ -1,6 +1,6 @@
 # ShipGuard — Pre-Release & PR Context Gate
 
-ShipGuard is an Atlassian Forge app that gates Jira issue releases and pull requests on cross-product context. It aggregates blocking Jira work, Confluence Architecture Decision Record (ADR) drift, recent component incidents, and component ownership, then computes a deterministic **Ship Confidence Score (0–100)** and risk tier (`SAFE_TO_SHIP`, `REVIEW_REQUIRED`, `BLOCKED`).
+ShipGuard is an Atlassian Forge app that gates Jira issue releases and pull requests on cross-product context. It aggregates blocking Jira work, Confluence Architecture Decision Record (ADR) drift, recent component incidents, and verified component-owner sign-off, then computes a deterministic **Ship Confidence Score (0–100)**, a four-check `PASS | FAIL | UNAVAILABLE` gate matrix, and risk tier (`SAFE_TO_SHIP`, `REVIEW_REQUIRED`, `BLOCKED`).
 
 It exposes the same deterministic gate through three surfaces:
 
@@ -37,17 +37,19 @@ Release approvals often look green in Jira while critical context is missing:
 - An unresolved upstream Jira blocker is still open.
 - A linked Confluence ADR has not been updated for more than 30 days before the release ticket was created.
 - A P1/P2 incident recently affected the same component.
-- No component owner is assigned to sign off.
+- No component owner is assigned, or no owner has recorded verified sign-off.
+- Upstream context cannot be read, so a gate check is `UNAVAILABLE` and certification cannot be assumed.
 
-ShipGuard turns those signals into one deterministic gate result with explicit evidence citations and actionable mitigations. Every signal and mitigation cites a Jira issue key, Confluence page ID, incident key, or owner account ID.
+ShipGuard turns those signals into one deterministic gate result with explicit evidence citations, a four-check matrix, context warnings, and actionable mitigations. Every signal and mitigation cites a Jira issue key, Confluence page ID, incident key, or owner account ID. It also produces a deterministic, sanitized `prSummaryMarkdown` for pull-request or release descriptions.
 
 ### What is implemented
 
-- Cross-product context aggregation with a deterministic mock provider for demos and a live Jira/Confluence REST provider.
-- A deterministic weighted risk scorer with clamped 0–100 scoring and three explicit tiers.
-- A Forge UI Kit Jira issue panel with evidence, mitigations, actions, and an MCP config viewer.
+- Cross-product context aggregation with a deterministic mock provider for demos (21 linked entities covering all three tiers) and a live Jira/Confluence REST provider.
+- A deterministic weighted risk scorer with clamped 0–100 scoring, three explicit tiers, a four-check `PASS | FAIL | UNAVAILABLE` gate matrix, `warnings[]`, and fail-safe downgrade of `SAFE_TO_SHIP` when any check is `UNAVAILABLE`.
+- Verified owner sign-off: deterministic mock fixtures plus live detection of owner-authored Jira comments containing the `ShipGuard sign-off` marker.
+- A Forge UI Kit Jira issue panel with source labels, verdict message, warnings, gate matrix, deterministic PR summary, evidence, mitigations, actions, and an MCP config viewer.
 - A Rovo Agent and three declared `action` modules in `manifest.yml`.
-- A hardened MCP server with fail-closed bearer authentication, validation, payload limits, and JSON-RPC 2.0 notification support.
+- A hardened MCP server with fail-closed bearer authentication, validation, payload limits, JSON-RPC 2.0 notification support, tool annotations, enriched outputs, and duplicate-safe mitigation writes (`alreadyExists`).
 
 ### Scope boundaries
 
@@ -63,38 +65,39 @@ ShipGuard turns those signals into one deterministic gate result with explicit e
 
 | Capability | Mock mode (`SHIPGUARD_USE_MOCK_GRAPH=true`) | Live mode (`false`) |
 |------------|----------------------------------------------|---------------------|
-| Target issue | Deterministic `PROJ-101`-style release candidate | `GET /rest/api/3/issue/{issueKey}` |
-| Blockers | `PROJ-100` upstream, In Progress | Jira `issuelinks` with `Blocks` link type; mirrors upstream/downstream status |
-| ADR pages | `ADR-014` stale by 47 days; runbook current | Confluence CQL `text ~ "ISSUE-KEY"` search; issue key matched in title or body |
+| Target issue | Deterministic fixtures: `PROJ-101` (`BLOCKED`), `PROJ-102` (`REVIEW_REQUIRED`), `PROJ-103` (`SAFE_TO_SHIP`) | `GET /rest/api/3/issue/{issueKey}` |
+| Blockers | `PROJ-100` upstream active + `PROJ-104` Done for `PROJ-101` | Jira `issuelinks` with `Blocks` link type; mirrors upstream/downstream status |
+| ADR pages | `ADR-014` stale by 47 days; runbook and fresh pages current | Confluence CQL `text ~ "ISSUE-KEY"` search; issue key matched in title or body; lookup failure marks `adrFreshness` `UNAVAILABLE` |
 | Context drift | ADR last modified >30 days before ticket creation | `ticketCreated - pageLastModified` in days; stale only when page is an ADR and drift >30 days |
-| Incidents | `PROJ-99` P1 on `checkout-core` (plus `PROJ-105`/`PROJ-106` fixtures) | Jira JQL `labels = "shipguard-incident"` within 90 days; severity/component parsed from labels |
-| Owners | Sarah Chen for `checkout-core` (plus Daniel Park/Aisha Rahman fixtures) | Jira component leads for components on the target issue |
-| Linked entities | 20 mock Jira/Confluence/owner nodes exposed to the panel | Live mode derives entities from Jira/Confluence REST; no flat graph list is emitted |
+| Incidents | `PROJ-99` P1 on `checkout-core`, `PROJ-105` P2 on `merchant-ui` | Jira JQL `labels = "shipguard-incident"` within 90 days; severity/component parsed from labels; lookup failure marks `incidentHistory` `UNAVAILABLE` |
+| Owners | Sarah Chen (`checkout-core`, signed off for `PROJ-101`), Daniel Park (`auth-service`, signed off for `PROJ-108`), Aisha Rahman (`merchant-ui`, `catalog-service`, signed off for `PROJ-103`) | Jira component leads for components on the target issue; sign-off verified from owner-authored target-issue comments containing `ShipGuard sign-off`; failures mark `ownerSignOff` `UNAVAILABLE` |
+| Linked entities | 21 mock nodes (10 Jira issues, 8 Confluence pages, 3 owners) exposed to the panel | Live mode derives entities from Jira/Confluence REST; no flat graph list is emitted |
 
-All Jira/Confluence text fields — including status names, component names, incident text, and owner display names — pass through `sanitizeUntrustedText()` before leaving the provider. It strips C0/C1 controls, Unicode bidi overrides and zero-width characters, neutralizes template markers, and truncates to 10,000 characters. Upstream REST calls use a 10-second timeout. Confluence, incident, and owner lookup failures degrade gracefully with a `console.warn` diagnostic (HTTP status only, no secrets) instead of blocking the Jira gate.
+All Jira/Confluence text fields — including status names, component names, incident text, owner display names, and extracted comment text used for sign-off matching — pass through `sanitizeUntrustedText()` before leaving the provider. It strips C0/C1 controls, Unicode bidi overrides and zero-width characters, neutralizes template markers, and truncates to 10,000 characters. Upstream REST calls use a 10-second timeout. Confluence, incident, owner, or sign-off-comment lookup failures do not crash the gate: they append a `warnings[]` entry and mark the corresponding gate check `UNAVAILABLE` so the result is never silently presented as complete.
 
 ### Risk engine (`src/services/riskScorer.ts`)
 
-- Base score `100`.
-- Per-signal deductions and clamped 0–100 total.
-- Deterministic tier selection.
+- Base score `100`; per-signal deductions and clamped 0–100 total.
+- Deterministic tier selection and four-check gate matrix (`blockers`, `adrFreshness`, `incidentHistory`, `ownerSignOff` with `PASS`, `FAIL`, or `UNAVAILABLE`).
+- Fail-safe certification: any `UNAVAILABLE` check downgrades a would-be `SAFE_TO_SHIP` result to `REVIEW_REQUIRED`, while available deductions still apply.
 - Mitigation generation with citations and owner account IDs.
+- Deterministic sanitized `prSummaryMarkdown` (no timestamps) included in the UI, MCP check output, and available for copy into a PR or release description.
 - Server-side recomputation in the UI resolver and MCP tool paths; client-supplied score/analysis and owner payloads are never trusted.
-- An explicit `source` field (`mock` or `live`) is included in every `GateAnalysisResult` and shown in the UI, ADF report, and MCP responses.
+- Explicit `source` (`mock` or `live`) and `warnings[]` on every `GateAnalysisResult`, surfaced in the UI, ADF report, MCP responses, and PR summary.
 
 ### Jira issue panel (`src/frontend/index.tsx`, `src/resolvers/uiBridge.ts`)
 
 - Detects the current issue key from Forge issue context.
-- Shows tier lozenge, score, data source (`Mock demo data` or `Live Jira/Confluence data`), evaluation time, risk signals, active blockers, stale ADRs, incidents, owners, and mitigations.
+- Shows tier lozenge, `MOCK DEMO` / `LIVE WORKSPACE` source lozenge and data-source line, score, evaluation time, verdict `SectionMessage`, context warnings, the four-check **Release Gate Matrix**, deterministic **PR Summary (Deterministic Markdown)**, risk signals, active blockers, stale ADRs, incidents, owners with signed-off status, and mitigations.
 - Validates links before rendering them; only plain HTTPS URLs become clickable.
-- Actions: **Create Mitigation Subtask**, **Post Audit Report to Jira**, **Re-Evaluate Gate**, **Show/Hide IDE MCP Config**.
+- Actions: **Create Mitigation Subtask** (reuses an existing same-summary subtask and reports that no new subtask was created), **Post Audit Report to Jira**, **Re-Evaluate Gate**, **Show/Hide IDE MCP Config**.
 - Resolver contract (every resolver is bound to the Forge issue context when present):
 
 | Resolver | Payload | Behavior |
 |----------|---------|----------|
-| `getGateAnalysis` | `{ issueKey? }` | Requires a matching issue context when present; scores risk and returns `GateAnalysisResult` |
-| `executeMitigation` | `{ parentIssueKey?, ownerAccountId? }` | Requires a matching context; ignores client-supplied owner, recomputes server-side, derives owner from analysis, delegates to `createMitigationSubtask` |
-| `postReportToJira` | `{ issueKey? }` | Requires a matching context; validates input and posts a valid ADF audit comment with data source |
+| `getGateAnalysis` | `{ issueKey? }` | Requires a matching issue context when present; scores risk and returns `GateAnalysisResult` with matrix, warnings, PR summary, and source |
+| `executeMitigation` | `{ parentIssueKey?, ownerAccountId? }` | Requires a matching context; ignores client-supplied owner, recomputes server-side, derives owner from analysis, delegates to `createMitigationSubtask`, returns `alreadyExists` |
+| `postReportToJira` | `{ issueKey? }` | Requires a matching context; validates input and posts a valid ADF audit comment with source label, gate checks, warnings, signals, mitigations, and evidence summary |
 | `getMcpConfigSnippet` | — | Returns HTTP `url` + `headers.Authorization` snippet with a token placeholder; non-HTTPS endpoint values fall back to the placeholder |
 
 ### Rovo Agent and actions (`manifest.yml`, `src/rovo/actions.ts`)
@@ -105,7 +108,7 @@ All Jira/Confluence text fields — including status names, component names, inc
 | `shipguard-post-gate-report-to-jira` | `CREATE` | `postGateReportToJira` | `issueKey` (required) |
 | `shipguard-create-mitigation-subtask` | `CREATE` | `createMitigationSubtask` | `parentIssueKey` (required), `summary` (required), `ownerAccountId` (optional) |
 
-The `rovo:agent` module references all three action keys in `actions:` and includes a prompt-injection defense rule that treats Jira/Confluence text as untrusted data. ADF output uses real heading, paragraph, bullet-list, and list-item nodes — no empty paragraphs or Markdown literals.
+The `rovo:agent` module references all three action keys in `actions:` and includes a prompt-injection defense rule that treats Jira/Confluence summaries, comments, and page text as untrusted data. ADF output uses real heading, paragraph, bullet-list, and list-item nodes — no empty paragraphs or Markdown literals — and includes the `MOCK DEMO` / `LIVE WORKSPACE` source label, gate check list, context warnings, risk signals, mitigations, and evidence summary.
 
 ### MCP server (`src/mcp/server.ts`)
 
@@ -114,16 +117,16 @@ The `rovo:agent` module references all three action keys in `actions:` and inclu
 | `initialize` | Returns `protocolVersion: 2024-11-05`, tools capability, server info |
 | `notifications/initialized` | JSON-RPC notification without `id` accepted with HTTP `202` and empty body |
 | Any notification without `id` | Acknowledged with HTTP `202` and no JSON-RPC response |
-| `tools/list` | Returns the three ShipGuard tools with strict JSON Schemas (`additionalProperties: false`, `pattern`, `minLength`, `maxLength`) |
+| `tools/list` | Returns the three ShipGuard tools with strict JSON Schemas (`additionalProperties: false`, `pattern`, `minLength`, `maxLength`) and explicit annotations (`readOnlyHint`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`) |
 | `tools/call` | Dispatches to `shipguard_check_pr_context`, `shipguard_get_blocking_graph`, or `shipguard_trigger_mitigation`; runtime argument allowlist rejects unknown keys |
 
-| MCP tool | Arguments | Result |
-|----------|-----------|--------|
-| `shipguard_check_pr_context` | `issueKey` | Score, tier, `safeToShip`, source, signals, mitigations |
-| `shipguard_get_blocking_graph` | `issueKey` | Active blockers and stale ADRs |
-| `shipguard_trigger_mitigation` | `parentIssueKey`, `summary`, `ownerAccountId?` | Creates subtask through `createMitigationSubtask`; returns key, score, tier |
+| MCP tool | Arguments | Annotations | Result |
+|----------|-----------|-------------|--------|
+| `shipguard_check_pr_context` | `issueKey` | `readOnlyHint: true` | Issue key, score, tier, `safeToShip`, source, `gateChecks`, `warnings`, signals, mitigations, deterministic `prSummaryMarkdown`, `generatedAt` |
+| `shipguard_get_blocking_graph` | `issueKey` | `readOnlyHint: true` | Active blockers, stale ADRs, `warnings`, `unavailableChecks`, source |
+| `shipguard_trigger_mitigation` | `parentIssueKey`, `summary`, `ownerAccountId?` | `readOnlyHint: false` | Creates or reuses subtask through `createMitigationSubtask`; returns `subtaskKey`, `success`, `alreadyExists`, score, tier, source |
 
-`shipguard_trigger_mitigation` delegates write logic to the existing validated action instead of duplicating Jira issue creation.
+`shipguard_trigger_mitigation` delegates write logic to the existing validated action instead of duplicating Jira issue creation. Its `idempotentHint: true` is backed by the duplicate guard: repeating the same normalized summary returns the existing subtask with `alreadyExists: true` and no new Jira issue.
 
 ---
 
@@ -170,10 +173,10 @@ flowchart LR
 Data flow for an analysis:
 
 1. Validate the Jira issue key with `^[A-Z][A-Z0-9]{1,9}-\d{1,8}$`.
-2. Fetch or construct `TeamworkGraphContext`.
-3. Compute signals and mitigations in `scoreRisk()`.
+2. Fetch or construct `TeamworkGraphContext`, collecting available warnings and `unavailableChecks`.
+3. Compute signals, four-check matrix, mitigations, and sanitized PR summary in `scoreRisk()`; downgrade `SAFE_TO_SHIP` to `REVIEW_REQUIRED` if any check is `UNAVAILABLE`.
 4. Return the same `GateAnalysisResult` shape to the panel, Rovo action, or MCP client.
-5. For write actions, re-validate all inputs and check HTTP response status before reporting success.
+5. For write actions, re-validate all inputs, reuse same-summary existing subtasks when present, and check HTTP response status before reporting success.
 
 ---
 
@@ -191,7 +194,7 @@ Data flow for an analysis:
 | Forge Resolver | `@forge/resolver` | `^1.6.1` |
 | Node types | `@types/node` | `^20.11.0` |
 | Dependency override | `prosemirror-view` | `1.44.4` via `package.json#overrides` |
-| Lint/CLI | Forge CLI | `forge lint`, `forge deploy`, `forge install`, `forge variables` passed locally |
+| Lint/CLI | Forge CLI | `forge lint`, `forge deploy`, `forge install`, `forge variables` (requires `forge login`; latest pass returned `[NOT_LOGGED_IN]`) |
 | Seeder | Node ES module | `scripts/seed-demo.mjs` |
 
 ### Repository tree
@@ -205,6 +208,7 @@ Data flow for an analysis:
 ├── mcp.example.json
 ├── .gitignore
 ├── README.md
+├── LICENSE
 ├── DEMO_AND_SUBMISSION_KIT.md
 ├── SECURITY.md
 ├── PRIVACY.md
@@ -226,6 +230,7 @@ Data flow for an analysis:
     ├── utils/auditLog.ts
     ├── services/teamworkGraph.ts
     ├── services/riskScorer.ts
+    ├── services/prSummary.ts
     ├── rovo/actions.ts
     ├── mcp/server.ts
     ├── resolvers/uiBridge.ts
@@ -243,15 +248,25 @@ Generated `dist/`, installed `node_modules/`, local `mcp.json`, and `.env*` file
 | `ACTIVE_BLOCKER` | `-35` per issue | Linked blocking issue is not in a Done status category | Jira issue key, summary, status, direction |
 | `STALE_ADR` | `-20` per page | Confluence ADR was last modified more than 30 days before the target ticket was created | Page ID, title, drift days |
 | `RECENT_COMPONENT_INCIDENT` | `-25` per incident | P1/P2 incident on a target component within 90 days | Incident key, summary, severity, component |
-| `MISSING_OWNER_SIGN_OFF` | `-20` | No component owner found for the release issue | Target issue key and components |
+| `MISSING_OWNER_SIGN_OFF` | `-20` | No component owner is assigned, or no component owner has verified sign-off (`signedOffFor` includes the target issue key; live mode requires an owner-authored Jira comment containing `ShipGuard sign-off`) | Target issue key, owners, components, sign-off status |
 
 - Base score: `100`.
-- Total: `clamp(100 + sum(deductions), 0, 100)`.
+- Total: `clamp(100 + sum(deductions), 0, 100)`, excluding checks marked `UNAVAILABLE` from deductions.
+- Four-check gate matrix (`gateChecks`): `blockers`, `adrFreshness`, `incidentHistory`, `ownerSignOff`, each `PASS`, `FAIL`, or `UNAVAILABLE`.
+- Fail-safe tier rule: if any check is `UNAVAILABLE`, a score that would otherwise be `SAFE_TO_SHIP` is downgraded to `REVIEW_REQUIRED`.
 - Tiers:
-  - `SAFE_TO_SHIP`: score `>= 80`
-  - `REVIEW_REQUIRED`: score `50–79`
+  - `SAFE_TO_SHIP`: score `>= 80` and no `UNAVAILABLE` checks
+  - `REVIEW_REQUIRED`: score `50–79`, or any `UNAVAILABLE` check on a would-be safe result
   - `BLOCKED`: score `< 50`
-- Mock demo `PROJ-101`: `100 - 35 - 20 - 25 = 20` → `BLOCKED` (owner present, so no owner deduction).
+- Deterministic PR summary: `buildPrSummaryMarkdown()` in `src/services/prSummary.ts` sanitizes workspace text, escapes Markdown/table syntax, omits timestamps, sorts warnings, and emits the verdict, score, source label, four-check matrix, signals, warnings, and mitigations.
+
+### Mock tier fixtures
+
+| Issue | Score | Tier | Signals | Gate matrix (`blockers`, `adrFreshness`, `incidentHistory`, `ownerSignOff`) |
+|-------|-------|------|---------|-----------------------------------------------------------------------------|
+| `PROJ-101` | `20` | `BLOCKED` | `ACTIVE_BLOCKER -35`, `STALE_ADR -20`, `RECENT_COMPONENT_INCIDENT -25` | `FAIL, FAIL, FAIL, PASS` (Sarah Chen signed off) |
+| `PROJ-102` | `55` | `REVIEW_REQUIRED` | `RECENT_COMPONENT_INCIDENT -25` (`PROJ-105` P2 `merchant-ui`), `MISSING_OWNER_SIGN_OFF -20` | `PASS, PASS, FAIL, FAIL` |
+| `PROJ-103` | `100` | `SAFE_TO_SHIP` | none | `PASS, PASS, PASS, PASS` (Aisha Rahman signed off) |
 
 Constants live in `src/config/constants.ts` and types in `src/types/shipguard.ts`.
 
@@ -276,6 +291,7 @@ Actions validate primitive inputs before mutation:
 - When `ownerAccountId` is omitted, the action resolves the primary component owner from the context provider and validates the account ID; if that fails, the subtask is created unassigned instead of failing.
 - Parent issue existence and required response fields are checked before creation.
 - Jira HTTP responses are checked for success before returning IDs.
+- Duplicate mitigation guard: `createMitigationSubtask` reads the parent issue's `subtasks`, compares normalized summaries (trimmed, case-insensitive, collapsed whitespace), and returns the existing subtask with `alreadyExists: true` without performing a Jira write. The UI, ADF, and MCP surfaces report the reused key; MCP `idempotentHint: true` is backed by this guard.
 
 Example Rovo prompts:
 
@@ -336,7 +352,7 @@ Invoke-RestMethod -Method Post -Uri $url -Headers $headers -ContentType 'applica
 Invoke-RestMethod -Method Post -Uri $url -Headers $headers -ContentType 'application/json' -Body $check
 ```
 
-Expected in mock mode: `initialize` returns protocol `2024-11-05`; `tools/list` returns all three tools; `shipguard_check_pr_context` returns `score: 20`, `tier: "BLOCKED"`, and `source: "mock"`.
+Expected in mock mode: `initialize` returns protocol `2024-11-05`; `tools/list` returns all three tools with annotations; `shipguard_check_pr_context` returns `score: 20`, `tier: "BLOCKED"`, `source: "mock"`, four `gateChecks` (`FAIL, FAIL, FAIL, PASS`), `warnings`, and deterministic `prSummaryMarkdown`.
 
 ---
 
@@ -358,10 +374,15 @@ node --check scripts/verify-mock-workspace.mjs
 node --check scripts/verify-edge-cases.mjs
 npx tsc --noEmit
 npm run build
+npm audit --audit-level=low
+$env:SHIPGUARD_USE_MOCK_GRAPH = 'true'
+node scripts/verify-mock-workspace.mjs
+$env:SHIPGUARD_MCP_BEARER_TOKEN = '0123456789abcdef'  # test-only value
+node scripts/verify-edge-cases.mjs
 forge lint
 ```
 
-Each command must exit with code `0` before deployment. `npm audit` reports `0` vulnerabilities at all severities (low, moderate, high, critical); see section 12 for the `prosemirror-view` override.
+Each command must exit with code `0` before deployment (verify `$LASTEXITCODE` in Windows PowerShell 5.1 after external commands). `npm audit` reports `0` vulnerabilities at all severities (low, moderate, high, critical); see section 12 for the `prosemirror-view` override. `forge lint` requires an authenticated Forge CLI.
 
 ### Environment variables
 
@@ -428,8 +449,13 @@ Store the resulting URL only in your local `mcp.json` (ignored by Git) or as the
 - **Valid ADF only:** Audit comments and subtask descriptions are built from typed ADF nodes; no empty paragraphs or Markdown syntax inside ADF. Reports include the `mock`/`live` data source.
 - **Least privilege manifest:** Scopes are limited to `read:jira-work`, `write:jira-work`, `read:jira-user`, `read:confluence-content.all`, `read:confluence-space.summary`, and `search:confluence` (required for Confluence CQL ADR lookup). The unused `read:confluence-props` scope was removed. There is no external fetch permission because the app uses Forge's built-in Jira/Confluence request APIs.
 - **Server-side write validation and context binding:** UI resolvers require payload keys to match the Forge issue context when present; `executeMitigation` ignores client-supplied owner values and derives the owner from server-side analysis. Mitigation creation re-validates inputs, resolves subtask issue types dynamically, checks HTTP response success, and is reused by both Rovo and MCP paths.
-- **Audit logging:** MCP calls, Rovo actions, and UI resolvers emit structured non-PII audit metadata (surface, static action/tool name, outcome, status code, error category). Token, header, issue key, account ID, and ticket text values are never logged.
-- **Data source labeling:** `GateAnalysisResult.source` is included in UI, ADF reports, and MCP responses so mock demo data is never confused with live tenant state.
+- **Verified owner sign-off and privacy:** Live mode reads up to 100 recent comments on the target issue only when component owners exist, checks comment author account IDs and ADF/string text for the `\bshipguard\s+sign[-\s]?off\b` marker, and returns only derived sign-off status. Comment bodies are processed in memory and are never logged, stored, or returned. Lookup failure marks `ownerSignOff` `UNAVAILABLE`. Mock mode reads no live comments and uses deterministic fixture sign-offs.
+- **Fail-safe gate matrix:** Every result includes `gateChecks` (`blockers`, `adrFreshness`, `incidentHistory`, `ownerSignOff`) with `PASS`, `FAIL`, or `UNAVAILABLE`, plus `warnings[]`. If any check is `UNAVAILABLE`, a would-be `SAFE_TO_SHIP` result is downgraded to `REVIEW_REQUIRED` so incomplete context cannot certify a release.
+- **Duplicate-safe mitigation writes:** Before creating a subtask, `createMitigationSubtask` fetches the parent issue's `subtasks` and compares normalized summaries (trimmed, case-insensitive, collapsed whitespace). A matching existing subtask is returned with `alreadyExists: true` and no Jira write; the UI, ADF, and MCP surfaces report the reused key.
+- **MCP tool annotations:** `tools/list` declares `readOnlyHint: true` for both read tools and `readOnlyHint: false` for `shipguard_trigger_mitigation`, with `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint: false` on all three tools. `idempotentHint` is backed by the duplicate mitigation guard.
+- **Deterministic PR summary:** `prSummaryMarkdown` is generated without timestamps, sorts context warnings, and sanitizes/escapes workspace text and table cells so untrusted Jira/Confluence content cannot break Markdown tables or inject HTML/template markers.
+- **Audit logging:** MCP calls, Rovo actions, and UI resolvers emit structured non-PII audit metadata (surface, static action/tool name, outcome, status code, error category). Token, header, issue key, account ID, email, comment text, and ticket text values are never logged.
+- **Data source labeling:** `GateAnalysisResult.source` is included in UI, ADF reports, and MCP responses so mock demo data (`MOCK DEMO`) is never confused with live tenant state (`LIVE WORKSPACE`).
 - **Secret redaction:** `getMcpConfigSnippet` returns only a token placeholder, never `process.env.SHIPGUARD_MCP_BEARER_TOKEN`.
 - **Git hygiene:** `.gitignore` covers `mcp.json`, `.env*`, key/certificate files, `node_modules/`, `dist/`, `.forge/`, logs, and OS junk. `mcp.json`, `node_modules/`, and `dist/` are untracked from the Git index; local files remain on disk. If any token was ever committed, rotate it and scrub Git history before making the repository public; see `SECURITY.md`.
 
@@ -455,13 +481,17 @@ $env:ATLASSIAN_API_TOKEN = "<YOUR_API_TOKEN>"
 node scripts/seed-demo.mjs
 ```
 
-It creates or reuses:
+It creates or reuses (idempotent, with lookup failures other than HTTP 404 aborting instead of creating duplicates):
 
-- Confluence space `ARCH` and page `ADR-014: Checkout Service Tokenization`.
-- Jira project `PROJ`, component `checkout-core`, and component lead.
+- Confluence space `ARCH` and page `ADR-014: Checkout Service Tokenization` (the page body includes `PROJ-101`, `PROJ-100`, and `PROJ-108` so live CQL finds it).
+- Jira project `PROJ` and components `checkout-core`, `merchant-ui`, and `catalog-service`, each led by the authenticated seeder account.
 - `PROJ-100`: Migrate Auth Token Signing Key (blocker, transitioned to In Progress when workflow allows).
 - `PROJ-99`: P1 Checkout Latency & Timeout Incident (labels `shipguard-incident`, `severity-p1`, `component-checkout-core`).
+- `PROJ-105`: P2 Merchant Dashboard Rendering Regression (labels `shipguard-incident`, `severity-p2`, `component-merchant-ui`).
 - `PROJ-101`: Ship Checkout Service v2.4 to Production (linked as blocked by `PROJ-100`).
+- `PROJ-102`: Update Merchant Dashboard for v2.4 Release (no sign-off comment, so it stays review-tier).
+- `PROJ-103`: Ship Catalog Service v1.8 to Production.
+- Owner sign-off comments from the authenticated seeder account on `PROJ-101` and `PROJ-103` containing `ShipGuard sign-off`; the seeder checks existing target-issue comments first and does not post a duplicate sign-off comment.
 
 Run with `--switch-live` to print the commands for switching from mock to live; the script does not change Forge variables itself.
 
@@ -471,9 +501,14 @@ With `SHIPGUARD_USE_MOCK_GRAPH=true`, open `PROJ-101` in Jira and open the **Shi
 
 - Score: `20 / 100`
 - Tier: `BLOCKED`
+- Source: `MOCK DEMO`
 - Signals: `ACTIVE_BLOCKER` (`PROJ-100`, `-35`), `STALE_ADR` (`ADR-014`, 47 drift days, `-20`), `RECENT_COMPONENT_INCIDENT` (`PROJ-99`, P1, `-25`)
-- Component owner: Sarah Chen (`checkout-core`)
-- Connected Context: 20 linked mock entities (9 Jira issues, 8 Confluence pages, 3 owners); the Done blocker `PROJ-104` is present in evidence but filtered from the active blocker list
+- Gate matrix: `blockers FAIL`, `adrFreshness FAIL`, `incidentHistory FAIL`, `ownerSignOff PASS` (Sarah Chen signed off)
+- Context warnings: `MOCK DEMO: deterministic fixture data; no live Jira or Confluence records were read.`
+- PR summary: deterministic sanitized Markdown with verdict, matrix, signals, warnings, and mitigations
+- Component owner: Sarah Chen (`checkout-core`, signed off)
+- Connected Context: 21 linked mock entities (10 Jira issues, 8 Confluence pages, 3 owners); the Done blocker `PROJ-104` is present in evidence but filtered from the active blocker list
+- All-tier fixtures: `PROJ-102` = `55 / REVIEW_REQUIRED` (`PROJ-105` P2 `merchant-ui` + missing owner sign-off); `PROJ-103` = `100 / SAFE_TO_SHIP` (all four checks `PASS`, Aisha Rahman signed off)
 - UI design/wireframe: `docs/ux-wireframe-flow.md`
 - Entity inventory & relations: `docs/mock-workspace-entities.md`
 
@@ -482,26 +517,26 @@ With `SHIPGUARD_USE_MOCK_GRAPH=true`, open `PROJ-101` in Jira and open the **Shi
 When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 
 - Blockers come from Jira issue links whose type name contains `block`.
-- ADR pages come from Confluence CQL search; a page is stale only when it is an ADR and was last modified more than 30 days before the ticket was created.
-- Incidents come from Jira issues labeled `shipguard-incident` with `severity-pN` and `component-<name>` labels within 90 days.
-- Owners come from Jira project component leads for the target issue's components.
-- Freshly seeded ADR pages have current timestamps, so live drift is not stale until page history reflects older modifications; use mock mode for the scripted demo.
+- ADR pages come from Confluence CQL search; a page is stale only when it is an ADR and was last modified more than 30 days before the ticket was created. Confluence lookup failure marks `adrFreshness` `UNAVAILABLE` and adds a warning.
+- Incidents come from Jira issues labeled `shipguard-incident` with `severity-pN` and `component-<name>` labels within 90 days. Incident lookup failure marks `incidentHistory` `UNAVAILABLE` and adds a warning.
+- Owners come from Jira project component leads for the target issue's components. Live sign-off is verified from owner-authored target-issue comments containing the `ShipGuard sign-off` marker; comment or owner lookup failure marks `ownerSignOff` `UNAVAILABLE` and adds a warning. Incomplete context cannot produce `SAFE_TO_SHIP` (fail-safe downgrade to `REVIEW_REQUIRED`).
+- The seeder creates one ADR page with current timestamps, so live drift is not stale until page history reflects older modifications; use mock mode for the scripted demo.
+- Do not read owner comment bodies into logs or responses; `PRIVACY.md` documents the in-memory-only processing.
 
-### Verification snapshot (this workspace)
+### Verification snapshot (this workspace, 2026-12-21)
 
 | Gate | Result |
 |------|--------|
-| `npx tsc --noEmit` | exit `0` (re-run 2026-12-18) |
+| `npx tsc --noEmit` | exit `0` |
 | `npm run build` | exit `0` |
 | `node --check scripts/seed-demo.mjs` | exit `0` |
 | `node --check scripts/verify-mock-workspace.mjs` | exit `0` |
 | `node --check scripts/verify-edge-cases.mjs` | exit `0` |
-| `npm audit` (all severities) | exit `0`; `0` vulnerabilities (`info: 0, low: 0, moderate: 0, high: 0, critical: 0`) |
-| Offline mock workspace verification (`SHIPGUARD_USE_MOCK_GRAPH=true node scripts/verify-mock-workspace.mjs`) | exit `0`; 20 linked entities; `PROJ-101` remains `20/100` `BLOCKED` |
-| Offline edge-case suite (`SHIPGUARD_USE_MOCK_GRAPH=true SHIPGUARD_MCP_BEARER_TOKEN=<test-only-token> node scripts/verify-edge-cases.mjs`) | exit `0`; 19 checks covering MCP auth/protocol errors, notification, schema, prototype pollution, oversized body, resolver context mismatch, token redaction, risk clamping, validators, and text sanitization |
-| Offline manifest validation with `@forge/manifest` `validate(false, 'manifest.yml')` (same engine as `forge lint`) | `success: true`, `errors: []` |
-| Offline handler smoke on `dist/index.js` (44 checks in the latest pass, exit `0`): auth `401` cases (missing/wrong/short configured token/missing configured token/malformed scheme/double space/trailing token/lowercase scheme/query-string token), case-insensitive header success, `initialize` `200`, notifications `202`, `tools/list` 3 strict schemas with `additionalProperties: false`, all 3 MCP tools (`PROJ-101` -> `20 / BLOCKED / mock`; blocking graph `PROJ-100` + ADR page `123456789` drift `47`; mitigation delegation with offline stubbed Jira write and auto owner), invalid args `-32602`, unknown tool/method generic errors without reflection, invalid envelope/parse `400` (`-32600`/`-32700`), multi-byte UTF-8 >100 KB `413`, 500-level nesting + prototype pollution strip, untrusted-text control/bidi/zero-width stripping, resolver context binding + mismatch rejection + client owner ignored, MCP snippet placeholder without token, risk score `100/80/55/50/45/20/0` and tier mapping, NaN-date context, seeder loopback/HTTP/credential URL rejection, audit-log JSON without token or issue key | all pass, exit `0` |
-| `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | Not run in the latest pass: the local Forge CLI has no stored login and `FORGE_EMAIL` / `FORGE_API_TOKEN` are not set. Run `forge login` (or export the two variables), then run the commands in section 9 and the smoke test in section 8. |
+| `npm audit --audit-level=low` | exit `0`; `found 0 vulnerabilities` (`info: 0, low: 0, moderate: 0, high: 0, critical: 0`) |
+| Offline mock workspace verification (`SHIPGUARD_USE_MOCK_GRAPH=true node scripts/verify-mock-workspace.mjs`) | exit `0`; `Mock workspace OK: 21 entities; PROJ-101 20/BLOCKED; PROJ-102 55/REVIEW_REQUIRED; PROJ-103 100/SAFE_TO_SHIP` |
+| Offline edge-case suite (`SHIPGUARD_USE_MOCK_GRAPH=true SHIPGUARD_MCP_BEARER_TOKEN=<test-only-token> node scripts/verify-edge-cases.mjs`) | exit `0`; `Edge-case checks passed: 23` covering MCP auth/protocol errors, notification `202`, annotated strict schemas, enriched check output (`gateChecks`/`warnings`/`prSummaryMarkdown`), prototype pollution, oversized UTF-8 body, resolver context mismatch, token placeholder redaction, 21-entity all-tier fixtures, `UNAVAILABLE` fail-safe downgrade, PR-summary sanitization, score clamping at 0, duplicate mitigation guard (`alreadyExists` without a second Jira write), validators, and text/object sanitization |
+| Offline manifest validation with `@forge/manifest` `validate(false, 'manifest.yml')` | `success: true`, `errors: []`; `bom=false`, `nonAscii=0` |
+| `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | Current workspace: not run in the latest pass because `forge whoami` returns `[NOT_LOGGED_IN]` and `FORGE_EMAIL` / `FORGE_API_TOKEN` are unset. Earlier pass: app version `3.0.0` was deployed to `development`, `search:confluence` was approved, `forge install list` showed Jira and Confluence `Up-to-date (appVersion 3)`, and the unauthenticated MCP endpoint returned `401`. The latest hardening still needs `forge login`, `forge lint`, redeploy, install upgrades, and authenticated live smoke. |
 | `ATLASSIAN_EMAIL` / `ATLASSIAN_API_TOKEN` | Not set in this environment. `SHIPGUARD_USE_MOCK_GRAPH=true` stays active for the scripted demo. |
 
 ---
@@ -511,16 +546,18 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 ### Codegeist 2026 alignment
 
 - **Technological implementation:** strict TypeScript, Forge `nodejs22.x`, validated manifest `action` modules, Rovo Agent, JSON-RPC 2.0 MCP, deterministic scoring, fail-closed auth, input hardening.
-- **Design:** native Jira issue panel with clear tier lozenge, cited evidence, mitigations, actions, and MCP config viewer.
-- **Potential impact:** catches blockers, stale ADRs, repeated component incidents, and missing ownership before release.
-- **Innovation:** the same deterministic gate spans Jira UI, Rovo Chat, and local IDE MCP clients without LLM-credit dependence.
+- **Design:** native Jira issue panel with tier and source lozenges, verdict message, context warnings, four-check gate matrix, deterministic PR summary, cited evidence, mitigations, actions, and MCP config viewer.
+- **Potential impact:** catches blockers, stale ADRs, repeated component incidents, and missing/unverified owner sign-off before release.
+- **Innovation:** the same deterministic gate spans Jira UI, Rovo Chat, and local IDE MCP clients without LLM-credit dependence; fail-safe `UNAVAILABLE` handling and duplicate-safe mitigation writes prevent false confidence and duplicate tickets.
 - **Presentation:** `DEMO_AND_SUBMISSION_KIT.md` contains the 4m30s storyboard, Devpost copy, judge instructions, and final checklist. `docs/installation-and-judge-guide.md` is the fill-in-ready install/trial guide with placeholders for the demo site, app ID, and MCP webtrigger URL.
 
 ### Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
-| MCP `401` with a previously working `mcp.json` | Forge bearer variable was rotated or differs from the local copy | Update local `mcp.json` with the current token from Forge variables; never paste it into docs |
+| MCP `401` with a previously working `mcp.json` | Forge bearer variable was rotated or differs from the local copy | Update local `mcp.json` with the current token from Forge variables privately; never paste it into docs |
+| Mitigation button reports `Existing mitigation subtask reused` | Duplicate guard found an existing subtask with the same normalized summary | Expected idempotent behavior; no new subtask was created |
+| Panel shows `UNAVAILABLE` check and a context warning | Confluence, incident, owner, or sign-off-comment lookup failed in live mode | Check the app install and scopes on both products; `SAFE_TO_SHIP` is deliberately downgraded to `REVIEW_REQUIRED` until context is readable |
 | MCP `401` after fresh setup | Token missing, shorter than 16 chars, or app not redeployed | Set encrypted variable, then `forge deploy -e development --non-interactive` |
 | Confluence context empty | App not installed on Confluence or CQL has no match | Upgrade install on Confluence; check page contains the issue key |
 | Panel shows no analysis | App install is stale after manifest change | Run both `forge install --upgrade` commands |

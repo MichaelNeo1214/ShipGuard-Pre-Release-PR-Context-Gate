@@ -9,6 +9,7 @@ import {
   ContextDriftSignal,
   SanitizedText,
   WorkspaceEntity,
+  GateCheckId,
 } from '../types/shipguard';
 import {
   SHIPGUARD_USE_MOCK_GRAPH,
@@ -117,6 +118,19 @@ interface ConfluencePageResponse {
 
 interface ConfluenceSearchResponse {
   results: ConfluencePageResponse[];
+}
+
+interface JiraCommentResponse {
+  comments?: Array<{
+    author?: { accountId?: string };
+    body?: unknown;
+  }>;
+}
+
+interface LiveLookupResult<T> {
+  value: T;
+  available: boolean;
+  warning?: string;
 }
 
 /* ======================================================================== */
@@ -267,16 +281,19 @@ function computeDrift(
 /**
  * Mock workspace fixture (deterministic).
  *
- * Counts toward the 15–20 linked demo entities requirement:
- * - 9 Jira issues: PROJ-101 (target), PROJ-100 (upstream blocker), PROJ-102
- *   (downstream), PROJ-99 (P1 incident), PROJ-104 (Done blocker),
- *   PROJ-105 (P2 different component), PROJ-106 (P3 same component),
- *   PROJ-107 (link-only), PROJ-108 (link-only).
+ * Exposes 21 linked demo entities:
+ * - 10 Jira issues: PROJ-101 (target, BLOCKED), PROJ-100 (upstream blocker),
+ *   PROJ-102 (REVIEW_REQUIRED target), PROJ-103 (SAFE_TO_SHIP target),
+ *   PROJ-99 (P1 incident), PROJ-104 (Done blocker), PROJ-105 (P2 different
+ *   component), PROJ-106 (P3 same component), PROJ-107 (link-only), and
+ *   PROJ-108 (link-only, auth-service owner sign-off fixture).
  * - 8 Confluence pages: ARCH 123456789 (stale ADR-014), 123456790 (runbook),
  *   123456791 (fresh ADR-015), 123456792 (incident postmortem),
  *   123456793 (release checklist), 123456794 (auth ADR), 123456795
  *   (API contract), 123456796 (on-call guide).
- * - 3 component owners/users: Sarah Chen, Daniel Park, Aisha Rahman.
+ * - 3 component owners/users: Sarah Chen (signed off for PROJ-101),
+ *   Daniel Park (signed off for PROJ-108), Aisha Rahman (signed off for
+ *   PROJ-103).
  *
  * Only PROJ-100, ADR-014, and PROJ-99 contribute deductions for PROJ-101, so
  * the scripted demo remains 100 - 35 - 20 - 25 = 20 / BLOCKED.
@@ -310,13 +327,25 @@ const MOCK_JIRA_ISSUES: Record<string, JiraIssue> = {
     key: 'PROJ-102',
     id: '10003',
     summary: sanitizeUntrustedText('Update Merchant Dashboard for v2.4 Release') as SanitizedText,
-    status: 'To Do',
-    statusCategory: 'To Do',
+    status: 'In Progress',
+    statusCategory: 'In Progress',
     assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d5e',
     components: ['merchant-ui'],
     created: '2026-10-28T10:00:00.000Z',
     updated: '2026-10-30T10:00:00.000Z',
     url: jiraIssueUrl('PROJ-102'),
+  },
+  'PROJ-103': {
+    key: 'PROJ-103',
+    id: '10010',
+    summary: sanitizeUntrustedText('Ship Catalog Service v1.8 to Production') as SanitizedText,
+    status: 'In Progress',
+    statusCategory: 'In Progress',
+    assigneeAccountId: '5f1a2b3c4d5e6f7a8b9c0d5e',
+    components: ['catalog-service'],
+    created: '2026-11-02T09:00:00.000Z',
+    updated: '2026-11-16T12:00:00.000Z',
+    url: jiraIssueUrl('PROJ-103'),
   },
   'PROJ-99': {
     key: 'PROJ-99',
@@ -488,16 +517,19 @@ const MOCK_COMPONENT_OWNERS: ComponentOwner[] = [
     accountId: '5f1a2b3c4d5e6f7a8b9c0d4f',
     displayName: sanitizeUntrustedText('Sarah Chen') as SanitizedText,
     components: ['checkout-core'],
+    signedOffFor: ['PROJ-101'],
   },
   {
     accountId: '5f1a2b3c4d5e6f7a8b9c0d2f',
     displayName: sanitizeUntrustedText('Daniel Park') as SanitizedText,
     components: ['auth-service'],
+    signedOffFor: ['PROJ-108'],
   },
   {
     accountId: '5f1a2b3c4d5e6f7a8b9c0d5e',
     displayName: sanitizeUntrustedText('Aisha Rahman') as SanitizedText,
-    components: ['merchant-ui'],
+    components: ['merchant-ui', 'catalog-service'],
+    signedOffFor: ['PROJ-103'],
   },
 ];
 
@@ -509,24 +541,58 @@ function mockIssue(key: string): JiraIssue {
   return issue;
 }
 
-function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
-  const validatedKey = requireValidIssueKey(issueKey);
-  const targetIssue = mockIssue(validatedKey);
-  const targetCreated = targetIssue.created;
+const MOCK_INCIDENTS: IncidentTicket[] = [
+  {
+    key: 'PROJ-99',
+    summary: sanitizeUntrustedText('P1 Checkout Latency & Timeout Incident') as SanitizedText,
+    severity: 'P1',
+    status: 'Open',
+    component: 'checkout-core',
+    created: '2026-11-10T08:00:00.000Z',
+    url: jiraIssueUrl('PROJ-99'),
+  },
+  {
+    key: 'PROJ-105',
+    summary: sanitizeUntrustedText('P2 Merchant Dashboard Rendering Regression') as SanitizedText,
+    severity: 'P2',
+    status: 'Open',
+    component: 'merchant-ui',
+    created: '2026-11-12T10:00:00.000Z',
+    url: jiraIssueUrl('PROJ-105'),
+  },
+  {
+    key: 'PROJ-106',
+    summary: sanitizeUntrustedText('P3 Checkout Logging Format Cleanup') as SanitizedText,
+    severity: 'P3',
+    status: 'To Do',
+    component: 'checkout-core',
+    created: '2026-11-05T12:00:00.000Z',
+    url: jiraIssueUrl('PROJ-106'),
+  },
+];
 
-  const blockerEntries: BlockingIssue[] = [
+const MOCK_BLOCKERS: Record<string, BlockingIssue[]> = {
+  'PROJ-101': [
     {
       issue: mockIssue('PROJ-100'),
       relationship: 'blocks',
       direction: 'upstream',
     },
-    // Selesai (Done) — membuktikan UI menyaring blocker yang sudah selesai dari daftar aktif.
+    // A completed blocker proves the active-blocker filter in the UI.
     {
       issue: mockIssue('PROJ-104'),
       relationship: 'blocks',
       direction: 'upstream',
     },
-  ];
+  ],
+};
+
+function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
+  const validatedKey = requireValidIssueKey(issueKey);
+  const targetIssue = mockIssue(validatedKey);
+  const targetCreated = targetIssue.created;
+
+  const blockerEntries = MOCK_BLOCKERS[validatedKey] ?? [];
 
   const linkedConfluencePages = MOCK_CONFLUENCE_PAGES.filter((page) =>
     page.linkedIssueKeys.includes(validatedKey)
@@ -536,35 +602,11 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
     computeDrift(page, targetCreated)
   );
 
-  const recentIncidents: IncidentTicket[] = [
-    {
-      key: 'PROJ-99',
-      summary: sanitizeUntrustedText('P1 Checkout Latency & Timeout Incident') as SanitizedText,
-      severity: 'P1',
-      status: 'Open',
-      component: 'checkout-core',
-      created: '2026-11-10T08:00:00.000Z',
-      url: jiraIssueUrl('PROJ-99'),
-    },
-    {
-      key: 'PROJ-105',
-      summary: sanitizeUntrustedText('P2 Merchant Dashboard Rendering Regression') as SanitizedText,
-      severity: 'P2',
-      status: 'Open',
-      component: 'merchant-ui',
-      created: '2026-11-12T10:00:00.000Z',
-      url: jiraIssueUrl('PROJ-105'),
-    },
-    {
-      key: 'PROJ-106',
-      summary: sanitizeUntrustedText('P3 Checkout Logging Format Cleanup') as SanitizedText,
-      severity: 'P3',
-      status: 'To Do',
-      component: 'checkout-core',
-      created: '2026-11-05T12:00:00.000Z',
-      url: jiraIssueUrl('PROJ-106'),
-    },
-  ];
+  // Keep the context scoped to the target's components. The scorer further
+  // narrows this to P1/P2 for the incident gate and evidence list.
+  const recentIncidents = MOCK_INCIDENTS.filter((incident) =>
+    targetIssue.components.includes(incident.component)
+  );
 
   const componentOwners = MOCK_COMPONENT_OWNERS.filter((owner) =>
     owner.components.some((component) => targetIssue.components.includes(component))
@@ -606,6 +648,10 @@ function buildMockGraphContext(issueKey: string): TeamworkGraphContext {
     workspaceEntities,
     queriedAt: new Date().toISOString(),
     source: 'mock',
+    warnings: [
+      'MOCK DEMO: deterministic fixture data; no live Jira or Confluence records were read.',
+    ],
+    unavailableChecks: [],
   };
 }
 
@@ -685,46 +731,64 @@ function mapBlockers(
 
 async function fetchLiveConfluencePages(
   issueKey: string
-): Promise<ConfluencePage[]> {
+): Promise<LiveLookupResult<ConfluencePage[]>> {
   try {
     const cql = `text ~ "${escapeQueryLiteral(issueKey)}"`;
     const response = await API.asApp().requestConfluence(
-      route`/wiki/rest/api/content/search?cql=${cql}&limit=20`,
+      route`/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=20`,
       { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
     );
     if (!response.ok) {
       console.warn(
         `ShipGuard: Confluence ADR lookup returned HTTP ${response.status}; continuing without Confluence context`
       );
-      return [];
+      return {
+        value: [],
+        available: false,
+        warning:
+          'Confluence context unavailable; ADR freshness is marked UNAVAILABLE.',
+      };
     }
     const json = (await response.json()) as ConfluenceSearchResponse;
-    return (json.results ?? []).map((page) =>
-      mapConfluencePage(page, issueKey)
-    );
+    return {
+      value: (json.results ?? []).map((page) =>
+        mapConfluencePage(page, issueKey)
+      ),
+      available: true,
+    };
   } catch {
     // Graceful degradation: Confluence unavailable should not block the Jira gate.
     console.warn(
       'ShipGuard: Confluence ADR lookup failed; continuing without Confluence context'
     );
-    return [];
+    return {
+      value: [],
+      available: false,
+      warning:
+        'Confluence context unavailable; ADR freshness is marked UNAVAILABLE.',
+    };
   }
 }
 
 async function fetchLiveIncidents(
   targetIssue: JiraIssue
-): Promise<IncidentTicket[]> {
+): Promise<LiveLookupResult<IncidentTicket[]>> {
   try {
     const jql = 'labels = "shipguard-incident" ORDER BY created DESC';
     const response = await API.asApp().requestJira(
-      route`/rest/api/3/search/jql?jql=${jql}&fields=summary,status,labels,created,components&maxResults=50`,
+      route`/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=summary,status,labels,created,components&maxResults=50`,
       { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
     );
     if (!response.ok) {
       console.warn(
         `ShipGuard: incident search returned HTTP ${response.status}; continuing without incident context`
       );
-      return [];
+      return {
+        value: [],
+        available: false,
+        warning:
+          'Incident context unavailable; incident history is marked UNAVAILABLE.',
+      };
     }
     const json = (await response.json()) as JiraSearchResponse;
     const nowMs = Date.now();
@@ -771,25 +835,116 @@ async function fetchLiveIncidents(
     // Prefer target component first if present, otherwise keep recent incidents.
     const targetComponents = new Set(targetIssue.components);
     if (targetComponents.size > 0) {
-      return incidents.sort((a, b) => {
-        const aMatch = targetComponents.has(a.component) ? 0 : 1;
-        const bMatch = targetComponents.has(b.component) ? 0 : 1;
-        return aMatch - bMatch;
-      });
+      return {
+        value: incidents.sort((a, b) => {
+          const aMatch = targetComponents.has(a.component) ? 0 : 1;
+          const bMatch = targetComponents.has(b.component) ? 0 : 1;
+          return aMatch - bMatch;
+        }),
+        available: true,
+      };
     }
-    return incidents;
+    return { value: incidents, available: true };
   } catch {
     console.warn(
       'ShipGuard: incident search failed; continuing without incident context'
     );
-    return [];
+    return {
+      value: [],
+      available: false,
+      warning:
+        'Incident context unavailable; incident history is marked UNAVAILABLE.',
+    };
+  }
+}
+
+const OWNER_SIGN_OFF_MARKER = /\bshipguard\s+sign[-\s]?off\b/i;
+
+function extractTextFromAdf(body: unknown): string {
+  if (typeof body === 'string') {
+    return body;
+  }
+  if (Array.isArray(body)) {
+    return body.map(extractTextFromAdf).filter(Boolean).join(' ');
+  }
+  if (body && typeof body === 'object') {
+    const node = body as { text?: unknown; content?: unknown };
+    const parts: string[] = [];
+    if (typeof node.text === 'string') {
+      parts.push(node.text);
+    }
+    if (node.content !== undefined) {
+      parts.push(extractTextFromAdf(node.content));
+    }
+    return parts.filter(Boolean).join(' ');
+  }
+  return '';
+}
+
+async function fetchLiveOwnerSignOffs(
+  issueKey: string,
+  owners: ComponentOwner[]
+): Promise<LiveLookupResult<ComponentOwner[]>> {
+  if (owners.length === 0) {
+    return { value: owners, available: true };
+  }
+  try {
+    const response = await API.asApp().requestJira(
+      route`/rest/api/3/issue/${issueKey}/comment?maxResults=100&orderBy=-created`,
+      { signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS) }
+    );
+    if (!response.ok) {
+      console.warn(
+        `ShipGuard: owner sign-off comment lookup returned HTTP ${response.status}; owner sign-off marked unavailable`
+      );
+      return {
+        value: owners,
+        available: false,
+        warning:
+          'Owner sign-off comments unavailable; owner sign-off is marked UNAVAILABLE.',
+      };
+    }
+    const json = (await response.json()) as JiraCommentResponse;
+    const signedOffAuthors = new Set<string>();
+    for (const comment of json.comments ?? []) {
+      const rawAuthorId = comment.author?.accountId;
+      if (!rawAuthorId) {
+        continue;
+      }
+      const authorValidation = validateAccountId(rawAuthorId);
+      if (!authorValidation.valid || !authorValidation.value) {
+        continue;
+      }
+      const text = extractTextFromAdf(comment.body);
+      if (OWNER_SIGN_OFF_MARKER.test(text)) {
+        signedOffAuthors.add(authorValidation.value);
+      }
+    }
+    return {
+      value: owners.map((owner) => ({
+        ...owner,
+        signedOffFor: signedOffAuthors.has(owner.accountId) ? [issueKey] : [],
+      })),
+      available: true,
+    };
+  } catch {
+    console.warn(
+      'ShipGuard: owner sign-off comment lookup failed; owner sign-off marked unavailable'
+    );
+    return {
+      value: owners,
+      available: false,
+      warning:
+        'Owner sign-off comments unavailable; owner sign-off is marked UNAVAILABLE.',
+    };
   }
 }
 
 async function fetchLiveComponentOwners(
   projectKey: string,
-  targetIssue: JiraIssue
-): Promise<ComponentOwner[]> {
+  targetIssue: JiraIssue,
+  issueKey: string
+): Promise<LiveLookupResult<ComponentOwner[]>> {
   try {
     const safeProjectKey = requireValidProjectKey(projectKey);
     const response = await API.asApp().requestJira(
@@ -800,13 +955,18 @@ async function fetchLiveComponentOwners(
       console.warn(
         `ShipGuard: component owner lookup returned HTTP ${response.status}; continuing without owner context`
       );
-      return [];
+      return {
+        value: [],
+        available: false,
+        warning:
+          'Component owner directory unavailable; owner sign-off is marked UNAVAILABLE.',
+      };
     }
     const components = (await response.json()) as JiraComponentResponse[];
     const targetComponents = new Set(targetIssue.components);
     if (targetComponents.size === 0) {
       // No components on the target issue means no component owner can sign off.
-      return [];
+      return { value: [], available: true };
     }
     const relevant = (components ?? []).filter((c) =>
       targetComponents.has(sanitizeUntrustedText(c.name) as SanitizedText)
@@ -838,15 +998,21 @@ async function fetchLiveComponentOwners(
           accountId: safeAccountId,
           displayName: sanitizeUntrustedText(displayName) as SanitizedText,
           components: [safeComponentName],
+          signedOffFor: [],
         });
       }
     }
-    return Array.from(ownerMap.values());
+    return fetchLiveOwnerSignOffs(issueKey, Array.from(ownerMap.values()));
   } catch {
     console.warn(
       'ShipGuard: component owner lookup failed; continuing without owner context'
     );
-    return [];
+    return {
+      value: [],
+      available: false,
+      warning:
+        'Component owner directory unavailable; owner sign-off is marked UNAVAILABLE.',
+    };
   }
 }
 
@@ -875,27 +1041,64 @@ async function buildLiveGraphContext(
   );
 
   const blockers = mapBlockers(targetJson.fields.issuelinks ?? [], targetIssue);
+  const warnings: string[] = [];
+  const unavailableChecks: GateCheckId[] = [];
 
-  const linkedConfluencePages = await fetchLiveConfluencePages(validatedKey);
-  const contextDrift = linkedConfluencePages
-    .filter((page) => page.linkedIssueKeys.includes(validatedKey))
-    .map((page) => computeDrift(page, targetIssue.created));
+  const confluenceResult = await fetchLiveConfluencePages(validatedKey);
+  const linkedConfluencePages = confluenceResult.value.filter((page) =>
+    page.linkedIssueKeys.includes(validatedKey)
+  );
+  if (!confluenceResult.available) {
+    unavailableChecks.push('adrFreshness');
+    if (confluenceResult.warning) {
+      warnings.push(confluenceResult.warning);
+    }
+  }
+  const contextDrift = linkedConfluencePages.map((page) =>
+    computeDrift(page, targetIssue.created)
+  );
 
-  const recentIncidents = await fetchLiveIncidents(targetIssue);
+  const incidentResult = await fetchLiveIncidents(targetIssue);
+  if (!incidentResult.available) {
+    unavailableChecks.push('incidentHistory');
+    if (incidentResult.warning) {
+      warnings.push(incidentResult.warning);
+    }
+  }
+
   const projectKey = targetJson.fields.project?.key;
-  const componentOwners = projectKey
-    ? await fetchLiveComponentOwners(projectKey, targetIssue)
-    : [];
+  let componentOwners: ComponentOwner[] = [];
+  if (!projectKey) {
+    unavailableChecks.push('ownerSignOff');
+    warnings.push(
+      'Project key missing from the issue response; owner sign-off is marked UNAVAILABLE.'
+    );
+  } else {
+    const ownerResult = await fetchLiveComponentOwners(
+      projectKey,
+      targetIssue,
+      validatedKey
+    );
+    componentOwners = ownerResult.value;
+    if (!ownerResult.available) {
+      unavailableChecks.push('ownerSignOff');
+      if (ownerResult.warning) {
+        warnings.push(ownerResult.warning);
+      }
+    }
+  }
 
   return {
     targetIssue,
     blockers,
     linkedConfluencePages,
     contextDrift,
-    recentIncidents,
+    recentIncidents: incidentResult.value,
     componentOwners,
     queriedAt: new Date().toISOString(),
     source: 'live',
+    warnings,
+    unavailableChecks,
   };
 }
 
