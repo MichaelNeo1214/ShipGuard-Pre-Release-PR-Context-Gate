@@ -146,7 +146,7 @@ Expected: unauthenticated `401`; `initialize` `200` with `2024-11-05`; `notifica
 
 ## 6. Optional: Seed Live Demo Data and Production Readiness
 
-Only run if you need live-mode data. Keep `SHIPGUARD_USE_MOCK_GRAPH=true` for the recorded demo. The seeder idempotently creates/reuses Confluence `ARCH` + ADR-014, Jira `PROJ` + components `checkout-core`/`merchant-ui`/`catalog-service`, issues `PROJ-100`/`PROJ-99`/`PROJ-105`/`PROJ-101`/`PROJ-102`/`PROJ-103`, the `PROJ-100` blocks `PROJ-101` link, and owner sign-off comments on `PROJ-101` and `PROJ-103`; it only falls through on HTTP `404` and does not duplicate sign-off comments.
+Only run if you need live-mode data. Keep `SHIPGUARD_USE_MOCK_GRAPH=true` for the recorded demo. The seeder idempotently creates/reuses Confluence `ARCH` + ADR-014, Jira `PROJ` (fresh project; temporary `shipguard-seed-spacer` issues align sequential numbering so fixtures land on exact keys `PROJ-99`..`PROJ-108`, then are cleaned up) + components `checkout-core`/`merchant-ui`/`catalog-service`/`auth-service`, issues `PROJ-99`..`PROJ-108` in the deterministic set, the `PROJ-100` blocks `PROJ-101` and `PROJ-104` blocks `PROJ-101` links, and owner sign-off comments on `PROJ-101`, `PROJ-103`, and `PROJ-108`; it only falls through on HTTP `404` and does not duplicate sign-off comments.
 
 ```powershell
 $env:ATLASSIAN_SITE = "https://one-atlas-imab.atlassian.net"

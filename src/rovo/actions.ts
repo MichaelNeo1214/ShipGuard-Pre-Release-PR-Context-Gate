@@ -396,17 +396,25 @@ export async function createMitigationSubtask(input: {
       fields['assignee'] = { accountId: validatedOwnerId };
     }
 
-    const createResponse = await API.asApp().requestJira(
-      route`/rest/api/3/issue`,
-      {
+    const requestCreate = (requestFields: Record<string, unknown>) =>
+      API.asApp().requestJira(route`/rest/api/3/issue`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ fields }),
+        body: JSON.stringify({ fields: requestFields }),
         signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS),
-      }
-    );
+      });
+
+    let createResponse = await requestCreate(fields);
+    if (!createResponse.ok && createResponse.status === 400 && fields['assignee']) {
+      // Mock fixture owners (or removed Jira users) can be rejected as an
+      // invalid assignee. Retry once unassigned so the mitigation subtask is
+      // still created and the duplicate guard remains effective.
+      const unassignedFields = { ...fields };
+      delete unassignedFields['assignee'];
+      createResponse = await requestCreate(unassignedFields);
+    }
     ensureOk(createResponse, 'Mitigation subtask creation');
 
     const createJson = (await createResponse.json()) as {

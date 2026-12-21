@@ -274,6 +274,8 @@ Semua harus exit `0`. Expected output penting:
 | `UNAVAILABLE` check + warning | Lookup upstream gagal / scope belum disetujui | Cek install & scope, redeploy, ulangi; fail-safe memang menurunkan `SAFE_TO_SHIP` ke `REVIEW_REQUIRED` |
 | Demo tidak 20/BLOCKED | `SHIPGUARD_USE_MOCK_GRAPH` bukan `true` | Set ke `true`, redeploy |
 | Mitigasi kedua tidak membuat subtask | Duplicate guard menemukan summary sama | Expected; tampilkan pesan `Existing mitigation subtask reused` |
+| Seeder `API error 401` | Token scoped/salah akun, undangan Confluence belum diterima, atau whitespace tersembunyi | Terima undangan Confluence, pakai Classic API token, trim env, ulangi `node scripts/seed-demo.mjs` |
+| Seeder error key `PROJ-*` tidak cocok | Project `PROJ` sudah berisi issue lain | Pakai project `PROJ` baru atau hapus issue berlabel `shipguard-seed-spacer` |
 
 ---
 

@@ -484,14 +484,19 @@ node scripts/seed-demo.mjs
 It creates or reuses (idempotent, with lookup failures other than HTTP 404 aborting instead of creating duplicates):
 
 - Confluence space `ARCH` and page `ADR-014: Checkout Service Tokenization` (the page body includes `PROJ-101`, `PROJ-100`, and `PROJ-108` so live CQL finds it).
-- Jira project `PROJ` and components `checkout-core`, `merchant-ui`, and `catalog-service`, each led by the authenticated seeder account.
-- `PROJ-100`: Migrate Auth Token Signing Key (blocker, transitioned to In Progress when workflow allows).
+- Jira project `PROJ` (software Kanban template) and components `checkout-core`, `merchant-ui`, `catalog-service`, and `auth-service`, each led by the authenticated seeder account.
+- Key alignment for the deterministic mock fixtures (`PROJ-99` through `PROJ-108`): because Jira assigns sequential keys from `PROJ-1` on a fresh project, the seeder creates temporary issues labeled `shipguard-seed-spacer` up to the needed number, creates the fixtures in exact key order, verifies each returned key, and then best-effort deletes the spacers using the Jira bulk delete API with single-issue DELETE fallback. Any leftover spacers are reported with the label so they can be removed; the project must be fresh (or already match the expected fixture keys).
 - `PROJ-99`: P1 Checkout Latency & Timeout Incident (labels `shipguard-incident`, `severity-p1`, `component-checkout-core`).
-- `PROJ-105`: P2 Merchant Dashboard Rendering Regression (labels `shipguard-incident`, `severity-p2`, `component-merchant-ui`).
+- `PROJ-100`: Migrate Auth Token Signing Key (blocker, transitioned to In Progress when workflow allows).
 - `PROJ-101`: Ship Checkout Service v2.4 to Production (linked as blocked by `PROJ-100`).
 - `PROJ-102`: Update Merchant Dashboard for v2.4 Release (no sign-off comment, so it stays review-tier).
 - `PROJ-103`: Ship Catalog Service v1.8 to Production.
-- Owner sign-off comments from the authenticated seeder account on `PROJ-101` and `PROJ-103` containing `ShipGuard sign-off`; the seeder checks existing target-issue comments first and does not post a duplicate sign-off comment.
+- `PROJ-104`: Complete Legacy Payment Gateway Decommission (Done blocker; filtered from active blockers).
+- `PROJ-105`: P2 Merchant Dashboard Rendering Regression (labels `shipguard-incident`, `severity-p2`, `component-merchant-ui`).
+- `PROJ-106`: P3 Checkout Logging Format Cleanup (below gate threshold).
+- `PROJ-107`: Link Release Notes for Checkout v2.4 (Done).
+- `PROJ-108`: Review Auth Service Token Contract (In Progress).
+- Owner sign-off comments from the authenticated seeder account on `PROJ-101`, `PROJ-103`, and `PROJ-108` containing `ShipGuard sign-off`; the seeder checks existing target-issue comments first and does not post a duplicate sign-off comment.
 
 Run with `--switch-live` to print the commands for switching from mock to live; the script does not change Forge variables itself.
 
@@ -536,8 +541,8 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 | Offline mock workspace verification (`SHIPGUARD_USE_MOCK_GRAPH=true node scripts/verify-mock-workspace.mjs`) | exit `0`; `Mock workspace OK: 21 entities; PROJ-101 20/BLOCKED; PROJ-102 55/REVIEW_REQUIRED; PROJ-103 100/SAFE_TO_SHIP` |
 | Offline edge-case suite (`SHIPGUARD_USE_MOCK_GRAPH=true SHIPGUARD_MCP_BEARER_TOKEN=<test-only-token> node scripts/verify-edge-cases.mjs`) | exit `0`; `Edge-case checks passed: 23` covering MCP auth/protocol errors, notification `202`, annotated strict schemas, enriched check output (`gateChecks`/`warnings`/`prSummaryMarkdown`), prototype pollution, oversized UTF-8 body, resolver context mismatch, token placeholder redaction, 21-entity all-tier fixtures, `UNAVAILABLE` fail-safe downgrade, PR-summary sanitization, score clamping at 0, duplicate mitigation guard (`alreadyExists` without a second Jira write), validators, and text/object sanitization |
 | Offline manifest validation with `@forge/manifest` `validate(false, 'manifest.yml')` | `success: true`, `errors: []`; `bom=false`, `nonAscii=0` |
-| `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | 2026-12-21: `forge lint` exit `0` (`No issues found.`); app v4.1.0 deployed to `development` (major version 4, `Success`; `MAJOR_VERSION_RULE` approved); Jira + Confluence upgrades completed and `forge install list` shows both `majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`; `mcpEndpoint` webtrigger exists and `SHIPGUARD_MCP_ENDPOINT_URL` is set; unauthenticated MCP endpoint returns HTTP `401`. Authenticated live MCP smoke remains manual because local `mcp.json` token length differs from the encrypted Forge variable (and scripts never read `mcp.json`). |
-| `ATLASSIAN_EMAIL` / `ATLASSIAN_API_TOKEN` | Not set in this environment. `SHIPGUARD_USE_MOCK_GRAPH=true` stays active for the scripted demo. |
+| `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | 2026-12-21: `forge lint` exit `0` (`No issues found.`); app v4.1.0 deployed to `development` (major version 4, `Success`; `MAJOR_VERSION_RULE` approved); Jira + Confluence upgrades completed and `forge install list` shows both `majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`; `mcpEndpoint` webtrigger exists and `SHIPGUARD_MCP_ENDPOINT_URL` is set; unauthenticated MCP endpoint returns HTTP `401`; authenticated smoke with the local 64-character `mcp.json` bearer passed `initialize 200`, notification `202`, `tools/list 200` (3 annotated tools), `PROJ-101` `20/BLOCKED/mock`, `PROJ-102` `55/REVIEW_REQUIRED/mock`, `PROJ-103` `100/SAFE_TO_SHIP/mock`, blocking graph (`PROJ-100` upstream, stale ADR `123456789` drift 47 days), and negative validation. |
+| `ATLASSIAN_EMAIL` / `ATLASSIAN_API_TOKEN` | Not set in this environment; the owner supplies them privately for optional seeding. `SHIPGUARD_USE_MOCK_GRAPH=true` stays active for the scripted demo. |
 
 ---
 
@@ -564,6 +569,8 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 | `forge deploy` manifest error | Wrong module key/schema | Use top-level `action:` modules and `actions:` list in `rovo:agent`; run `forge lint` |
 | `npm audit` reports a `prosemirror-view` advisory | Transitive `@forge/react`/`@forge/bridge` chain pins `prosemirror-view < 1.42.3` | Keep `overrides.prosemirror-view` at `1.44.4`; do not downgrade `@forge/react` or `@forge/bridge` |
 | `forge lint` / `forge deploy` reports `NOT_LOGGED_IN` | No Forge CLI session and no `FORGE_EMAIL` / `FORGE_API_TOKEN` | Run `forge login`, then rerun the section 9 commands |
+| Seeder `API error 401` | Scoped/wrong-account token, unaccepted Confluence invite, or stray whitespace | Accept the Confluence invite, use a Classic (unscoped) API token for the site account, trim env values, rerun the seeder |
+| Seeder reports unexpected Jira key numbering | Existing project `PROJ` is not fresh or has missing/extra issues | Use a fresh `PROJ` project or clean the labeled `shipguard-seed-spacer` issues; the seeder never creates fixtures on a mismatch |
 
 ### Dependency hardening and advisories
 
