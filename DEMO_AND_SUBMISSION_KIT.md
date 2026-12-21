@@ -32,7 +32,7 @@ Target duration: 4 minutes 30 seconds (maximum must stay under 5 minutes). Recor
 
 ### 0:25–1:35 — Jira issue panel (70s)
 
-**Setup:** Jira issue `PROJ-101` open in browser; ShipGuard panel visible in the issue sidebar. Before recording, confirm `forge lint`, build, deploy, and both Jira + Confluence installs are complete on the current version.
+**Setup:** Jira issue `PROJ-101` open in browser; ShipGuard panel visible above Activity (open it before recording via the 9-dot `View app actions` grid icon → **ShipGuard Release Gate**, and open the panel once on `PROJ-102` and `PROJ-103` too so they stay expanded). Before recording, confirm `forge lint`, build, deploy, and both Jira + Confluence installs are complete on the current version.
 
 **Visual:** Zoom on the panel header: `BLOCKED`, `MOCK DEMO`, `Ship Confidence Score: 20/100`. Then scroll to the verdict message, `Context Warnings`, `Release Gate Matrix (4 checks)`, and `PR Summary (Deterministic Markdown)`.
 
@@ -42,7 +42,7 @@ Target duration: 4 minutes 30 seconds (maximum must stay under 5 minutes). Recor
 
 **Voiceover:** “The panel turns evidence into action. Create Mitigation Subtask recomputes the gate on the server, derives the owner server-side, and assigns the component owner. If the same normalized summary already exists, a duplicate guard returns the existing subtask with `alreadyExists: true` and performs no Jira write. Post Audit Report to Jira publishes a valid ADF comment with the matrix, warnings, and source label. Re-Evaluate Gate refreshes the result, and the panel can copy a deterministic, sanitized PR summary into a pull request or release description.”
 
-**Action (optional on camera):** Click **Create Mitigation Subtask**; show the success message with the subtask key. Click it a second time with the same summary; show `Existing mitigation subtask reused`. Click **Post Audit Report to Jira**; show the success message. If recording against a read-only or rate-limited site, show the offline MCP result or verification output instead and state that the write path is validated by tests.
+**Action (on-camera):** **Create Mitigation Subtask** is safe to click (duplicate guard reuses existing `PROJ-109` for the same summary); show `Mitigation subtask created` or `Existing mitigation subtask reused` with its subtask key. **Re-Evaluate Gate** is also safe and refreshes the result. For **Post Audit Report to Jira**, do **not** click it again on `PROJ-101` (audit comment `84903` already exists and the button has no duplicate guard); instead scroll to existing comment `84903` in Activity or click it once on a different disposable issue. The panel also exposes a deterministic, sanitized PR summary for a pull request or release description.
 
 ### 1:35–2:25 — Rovo Agent and actions (50s)
 
@@ -52,7 +52,7 @@ Target duration: 4 minutes 30 seconds (maximum must stay under 5 minutes). Recor
 
 **Voiceover:** “The same gate is available in Rovo Chat through the `shipguard-agent` and three declared Forge action modules: analyze release readiness, post the gate report, and create a mitigation subtask.”
 
-**Expected response:** Score `20`, tier `BLOCKED`, source label `MOCK DEMO`, citations to `PROJ-100`, ADR-014, and `PROJ-99`, and the four-check gate summary (blocker/ADR/incident FAIL, owner sign-off PASS). Because `PROJ-101` is blocked, the agent must not declare it safe.
+**Expected & observed response (2026-12-22):** Score `20/100`, tier `BLOCKED`, citations to `PROJ-100`, `ADR-014` (47 days), and `PROJ-99` (P1 `checkout-core`), owner sign-off PASS for Sarah Chen, deductions `-35/-20/-25`, mitigations, and the four-check gate summary (blocker/ADR/incident FAIL, owner sign-off PASS). Because `PROJ-101` is blocked, the agent must not declare it safe. Observed caveat: Rovo's prose did not repeat the `MOCK DEMO` source label or Confluence page/account IDs (the label is always visible in the panel, MCP, and audit comment); if a `Please review → Post Gate Report to Jira` card appears first, click **Cancel** to avoid a duplicate comment.
 
 **Voiceover:** “The agent is instructed to cite concrete entities, never give generic release advice, and treat Jira and Confluence text as untrusted data. Prompt-injection attempts in ticket text are reported as evidence rather than followed.”
 
@@ -76,7 +76,7 @@ Target duration: 4 minutes 30 seconds (maximum must stay under 5 minutes). Recor
 
 ### 4:05–4:30 — Impact and close (25s)
 
-**Visual:** End card with project name, track, and repository link placeholder.
+**Visual:** End card with project name, track, and repository link (`https://github.com/MichaelNeo1214/ShipGuard-Pre-Release-PR-Context-Gate`).
 
 **Voiceover:** “ShipGuard gives software teams a pre-release and pre-push checkpoint backed by cross-product context, with the same answer in Jira, Rovo Chat, and the IDE. Built with Forge UI Kit, Rovo actions, and an HTTP MCP server. Ship with confidence — not surprises.”
 
@@ -168,22 +168,22 @@ Select only those two bonus tracks. Do not claim Teamwork Graph GraphQL/Cypher o
 
 ## 4. Judge Testing Instructions
 
-Replace `<...>` placeholders before sharing with judges. Never send real bearer tokens in public Devpost text; provide access through the approved private channel or a rotating demo secret mechanism.
+The demo site, App ID, and webtrigger URL below are already filled with the 2026-12-22 `development` values. Never send the real bearer token in public Devpost text or docs; provide it only through a private channel.
 
 For the full installation/deploy/webtrigger walkthrough plus a shareable judge trial template, use `docs/installation-and-judge-guide.md`.
 
 ### Prerequisites
 
-- Access to the Jira + Confluence demo site: `<DEMO_SITE_URL>`
-- Installed app on both Jira and Confluence in `development` (or the production environment if promoted)
+- Access to the Jira + Confluence demo site: `https://one-atlas-imab.atlassian.net`
+- Installed app on both Jira and Confluence in `development` (`Up-to-date`, major version 4; production not configured)
 - Demo issues: `PROJ-101` (blocked), `PROJ-102` (review), `PROJ-103` (safe) with mock mode `SHIPGUARD_USE_MOCK_GRAPH=true`
-- Optional live mode: demo data created by `scripts/seed-demo.mjs`
+- Live-mode data already seeded by `scripts/seed-demo.mjs`; mock mode stays active for deterministic scores
 
 ### A. Test the Jira issue panel
 
-1. Open `<DEMO_SITE_URL>/browse/PROJ-101`.
-2. Open the **ShipGuard Release Gate** issue panel in the issue sidebar.
-3. Verify for `PROJ-101`:
+1. Open `https://one-atlas-imab.atlassian.net/browse/PROJ-101`.
+2. Open the panel: click the **9-dot grid icon** at the top-right of the issue header (`View app actions`) → **ShipGuard Release Gate**. The panel opens in the center column **above Activity** (not in the right sidebar). Jira hides app issue panels by default until selected from the Apps menu; the button is visible to users with Edit Issue permission. After a panel has been opened once on an issue, it normally stays open across refresh.
+3. Wait 5–15 seconds for `Analyzing cross-product context for PROJ-101...` to finish, then verify for `PROJ-101`:
    - Header lozenges show `BLOCKED` and `MOCK DEMO`.
    - Ship Confidence Score is `20/100` · `Issue: PROJ-101`.
    - Data source line says `MOCK DEMO — deterministic fixture data, not live tenant state`.
@@ -198,22 +198,23 @@ For the full installation/deploy/webtrigger walkthrough plus a shareable judge t
 4. Open `PROJ-102` and `PROJ-103` to verify the other tiers:
    - `PROJ-102`: `55/100`, `REVIEW_REQUIRED`, matrix `PASS, PASS, FAIL, FAIL`, signals `RECENT_COMPONENT_INCIDENT -25` (`PROJ-105` P2 `merchant-ui`) and `MISSING_OWNER_SIGN_OFF -20`, owner Aisha Rahman `[no sign-off]`.
    - `PROJ-103`: `100/100`, `SAFE_TO_SHIP`, matrix `PASS, PASS, PASS, PASS`, no signals or mitigations, owner Aisha Rahman `[signed off]`.
-5. Optional write check on a disposable issue: click **Create Mitigation Subtask**; click it again with the same summary and verify `Existing mitigation subtask reused ... (duplicate guard; no new subtask created)`. Click **Post Audit Report to Jira** and verify the ADF comment includes the matrix, warnings, and source label. Click **Re-Evaluate Gate** to refresh.
+5. Write-check notes: `PROJ-101` already has subtasks `PROJ-109` (panel) and `PROJ-110` (Rovo), and audit comment `84903`. **Create Mitigation Subtask** on `PROJ-101` safely reuses `PROJ-109` for the same summary (`existing mitigation subtask reused ... no new subtask created`). **Re-Evaluate Gate** safely refreshes the timestamp. **Post Audit Report to Jira** adds a new comment on every click and has no duplicate guard — do not click it again on `PROJ-101`; use a disposable issue if testing it. Rovo's action card **Create Mitigation Subtask** reuses `PROJ-110` when the same summary is confirmed and warns it already exists.
 
 ### B. Test the Rovo Agent
 
-1. Open Rovo Chat on the demo site.
-2. Select the **ShipGuard Release Gatekeeper** agent (`shipguard-agent`).
+1. On a Jira issue page, click **Ask Rovo** at the top-right to open Rovo Chat.
+2. Open the agent switcher in the Rovo panel header, search `ShipGuard`, and select the **ShipGuard Release Gatekeeper** agent (`shipguard-agent`, yellow icon; it may be listed twice — pick the first).
 3. Ask: `Is issue PROJ-101 safe to ship?`
-4. Verify the answer cites `PROJ-100`, ADR-014, `PROJ-99`, the score `20`, tier `BLOCKED`, the mock source label, and the four-check matrix; it must not say the issue is safe.
-5. Optional: ask `What blockers exist for PROJ-101?` or `Create a mitigation subtask for PROJ-101.` and verify the action creates a subtask assigned to the component owner when one exists.
+4. Observed on 2026-12-22: Rovo may first show a **Please review → Post Gate Report to Jira** card; click **Cancel** to avoid posting a duplicate comment. The final answer says `BLOCKED`, `20/100`, cites `PROJ-100`, `ADR-014` (47 days), `PROJ-99` (P1 `checkout-core`), owner sign-off PASS for Sarah Chen, deductions `-35/-20/-25`, and mitigations; it must not say the issue is safe. Rovo did not restate the `MOCK DEMO` label or Confluence page/account IDs in prose; the source label is always shown in the panel, MCP, and audit comment.
+5. Optional follow-up prompts: `What blockers exist for PROJ-101?` (returned the same blocker/ADR/incident evidence and `20/100 BLOCKED`) and `Create a mitigation subtask for PROJ-101.` (creates `PROJ-110` with Rovo's summary; repeating the same prompt and confirming reuses `PROJ-110` — no duplicate).
+6. Prompt-injection attempt: Rovo's platform refused the attempt with an Acceptable Use Policy message before the app ran; recorded as N/A for app-level handling.
 
 ### C. Test the MCP endpoint
 
 Use the current webtrigger URL and bearer token from the private demo instructions. A quick PowerShell check (token placeholder shown; never record or publish the real value):
 
 ```powershell
-$url = "<YOUR_WEBTRIGGER_URL>"
+$url = "https://6f96ab0a-d257-4064-af0e-a424630129c9.hello.atlassian-dev.net/x1/I-sF8AbE5JDwcSfqK1mKlIi-u9E"
 $token = "<YOUR_SHIPGUARD_MCP_BEARER_TOKEN>"
 $headers = @{ Authorization = "Bearer $token" }
 
@@ -282,30 +283,30 @@ Expected key outputs:
 - [x] `@forge/manifest` `validate(false, 'manifest.yml')` returns `success: true`, `errors: []`.
 - [x] `forge lint` exits `0`.
 - [ ] Read `AUDIT_SECURITY_PRIVACY_REPORT.md`, `SECURITY.md`, and `PRIVACY.md`; LICENSE (MIT) and contacts are already in place.
-- [ ] Rotate `SHIPGUARD_MCP_BEARER_TOKEN` and scrub Git history (or keep the repository private) before publishing, because earlier commits in this repository's history contain bearer token material in `mcp.json`, `mcp.example.json`, and `manifest.yml` (redacted lengths only in `AUDIT_SECURITY_PRIVACY_REPORT.md`). Do not print the token while doing this.
-- [x] Final `forge deploy -e development --non-interactive` exits `0` on the current hardened code (v4.1.0 deployed 2026-12-21, major version 4, `MAJOR_VERSION_RULE` approved).
+- [x] Rotate `SHIPGUARD_MCP_BEARER_TOKEN` and verify: historical 32-character token from commit `9731725` returns HTTP `401`; current 64-character local bearer returns HTTP `200`; current token appears `0` times in 28 historical commits. No history rewrite was run; the revoked token string and historical author-email metadata remain in the public Git history (owner decision whether to scrub/squash). Never print a token.
+- [x] Final `forge deploy -e development --non-interactive` exits `0` on the current hardened code (v4.5.0 deployed 2026-12-21, latest deploy `2026-12-21T13:35:42.788Z`, major version 4, `MAJOR_VERSION_RULE` approved).
 - [x] `forge install --upgrade` completed for both Jira and Confluence.
 - [x] `forge install list -e development --json` shows both products up to date (`majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`).
-- [ ] `forge variables list -e development --json` contains required keys only; no values printed (`SHIPGUARD_MCP_ENDPOINT_URL` is set).
+- [x] `forge variables list -e development --json` contains required keys only; no values printed (`SHIPGUARD_MCP_ENDPOINT_URL` is set).
 - [x] `mcpEndpoint` webtrigger exists and returns `401` without auth.
 
 ### Forge CLI login, deployment, and live MCP secret step
 
-- [x] Forge CLI logged in as `DeVertoX`; `forge lint` exit `0`; `forge deploy -e development --non-interactive --approve MAJOR_VERSION_RULE` deployed v4.1.0; `forge install --upgrade` completed for Jira + Confluence; `forge webtrigger list` succeeded and `SHIPGUARD_MCP_ENDPOINT_URL` was set and redeployed.
-- [ ] Local `mcp.json` is untracked and its token is not read by any script in this repository. The local token (32 chars) differs from the encrypted Forge `development` variable (64 chars); compare through a private channel (do not print or commit it) and update the local file if they differ.
-- [ ] Re-run the live MCP smoke test and confirm unauthenticated returns `401`, `initialize` and `tools/list` return HTTP `200`, `notifications/initialized` returns `202`, and `shipguard_check_pr_context` returns `20 / BLOCKED` with `gateChecks`, `warnings`, and `prSummaryMarkdown` in mock mode.
-- [ ] Do not rotate or unset the Forge variable unless intentionally rotating for security; if rotated, update local `mcp.json` and redeploy.
+- [x] Forge CLI logged in as `DeVertoX`; `forge lint` exit `0`; deployed v4.5.0 to `development` (latest deploy `2026-12-21T13:35:42.788Z`, major version 4); `forge install --upgrade` completed for Jira + Confluence (`Up-to-date`); `forge webtrigger list` succeeded and `SHIPGUARD_MCP_ENDPOINT_URL` was set and redeployed.
+- [x] Local `mcp.json` is untracked and its token is not read by scripts in this repository; token rotation is complete and the local bearer is aligned with the encrypted Forge `development` variable. Never print or commit it.
+- [x] Re-ran the live MCP smoke test: unauthenticated returns `401`; `initialize` and `tools/list` return HTTP `200`; `notifications/initialized` returns `202`; `shipguard_check_pr_context` returns `20 / BLOCKED` with `gateChecks`, `warnings`, and `prSummaryMarkdown` in mock mode; `PROJ-102` returns `55 / REVIEW_REQUIRED`; `PROJ-103` returns `100 / SAFE_TO_SHIP`; invalid issue key returns `-32602`.
+- [x] Do not unset the Forge variable; if the token is rotated again, update local `mcp.json` privately and redeploy. The historical token is revoked (`401`); if history scrubbing is required by policy, decide separately.
 
 ### Demo workspace and browser checks
 
-- [ ] Open `PROJ-101` in Jira and verify the ShipGuard panel renders with `20 / 100`, `BLOCKED`, `MOCK DEMO`, verdict message, context warning, 4-check matrix, PR summary, and `Connected Context (21 entities)`.
-- [ ] Open `PROJ-102` (`55 / REVIEW_REQUIRED`) and `PROJ-103` (`100 / SAFE_TO_SHIP`) and verify their matrices, owner sign-off labels, and empty states.
-- [ ] Verify the panel links open the correct Jira blocker and Confluence ADR page.
-- [ ] Test **Create Mitigation Subtask** (including a second click showing the duplicate-reuse message), **Post Audit Report to Jira**, and **Re-Evaluate Gate** in the browser.
-- [ ] Verify the Rovo Agent `shipguard-agent` appears in Rovo Chat and responds to the starter prompts with score, tier, source, and citations.
-- [ ] Verify the Rovo Agent's action calls execute without manifest errors after the final deploy.
-- [ ] Verify the MCP panel snippet shows HTTP `url` + `headers.Authorization` format and a placeholder token.
-- [ ] Optional live mode: run `node scripts/seed-demo.mjs` with local Atlassian credentials, switch `SHIPGUARD_USE_MOCK_GRAPH=false`, redeploy, and re-test. Restore `true` if using mock for the recorded demo.
+- [x] Open `PROJ-101` in Jira and verify the ShipGuard panel renders with `20 / 100`, `BLOCKED`, `MOCK DEMO`, verdict message, context warning, 4-check matrix, PR summary, and `Connected Context (21 entities)`.
+- [x] Open `PROJ-102` (`55 / REVIEW_REQUIRED`) and `PROJ-103` (`100 / SAFE_TO_SHIP`) and verify their matrices, owner sign-off labels, and empty states.
+- [x] Verify the panel links point to the correct Jira blocker (`PROJ-100`) and Confluence ADR page (`123456789`).
+- [x] Test **Create Mitigation Subtask** (first click created `PROJ-109`, second click reused `PROJ-109`), **Post Audit Report to Jira** (ADF comment `84903`; do not repeat on `PROJ-101` to avoid a duplicate comment), and **Re-Evaluate Gate** (timestamp changed, score stayed `20 / BLOCKED`).
+- [x] Verify the Rovo Agent `shipguard-agent` appears in Rovo Chat and responds to prompts with score, tier, blockers, and citations (`PROJ-100`, `ADR-014`, `PROJ-99`, Sarah Chen); Rovo did not restate the `MOCK DEMO` label in prose.
+- [x] Verify Rovo Agent action calls execute without manifest errors: `Create a mitigation subtask for PROJ-101.` created `PROJ-110`; repeating the same prompt reused `PROJ-110` with no new subtask.
+- [x] Verify the MCP panel snippet shows HTTP `url` + `headers.Authorization` format with the real webtrigger URL and only a placeholder token.
+- [ ] Optional live mode: seeding is already complete, but `SHIPGUARD_USE_MOCK_GRAPH=true` remains active for the demo; switching to `false` and re-testing live mode is not required for submission (restore `true` if switched for a demo).
 
 ### Video and Devpost
 

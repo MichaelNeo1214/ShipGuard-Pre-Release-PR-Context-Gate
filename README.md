@@ -19,8 +19,9 @@ The app runs on Forge serverless functions (`nodejs22.x`). Scoring and policy en
 | Event | Codegeist 2026 |
 | Category | Apps for Software Teams |
 | Runtime | Forge `nodejs22.x` |
-| App ID | `<YOUR_APP_ID>` (preserved in `manifest.yml`; omitted from docs) |
-| Site | `https://<YOUR_ATLASSIAN_SITE>` |
+| App ID | `ari:cloud:ecosystem::app/6f96ab0a-d257-4064-af0e-a424630129c9` |
+| Site | `https://one-atlas-imab.atlassian.net` |
+| Deployed app version | `v4.5.0` in `development` (major version 4, latest deploy `2026-12-21T13:35:42.788Z`) |
 | Submission deadline | December 22, 2026 @ 12:00 PM PT |
 | Winners announced | February 15, 2027 |
 | Default demo mode | `SHIPGUARD_USE_MOCK_GRAPH=true` in `development` |
@@ -194,7 +195,7 @@ Data flow for an analysis:
 | Forge Resolver | `@forge/resolver` | `^1.6.1` |
 | Node types | `@types/node` | `^20.11.0` |
 | Dependency override | `prosemirror-view` | `1.44.4` via `package.json#overrides` |
-| Lint/CLI | Forge CLI | `forge lint`, `forge deploy`, `forge install`, `forge variables` (logged in; app v4.1.0 deployed 2026-12-21) |
+| Lint/CLI | Forge CLI | `forge lint`, `forge deploy`, `forge install`, `forge variables` (logged in; app v4.5.0 deployed to `development` 2026-12-21) |
 | Seeder | Node ES module | `scripts/seed-demo.mjs` |
 
 ### Repository tree
@@ -457,7 +458,7 @@ Store the resulting URL only in your local `mcp.json` (ignored by Git) or as the
 - **Audit logging:** MCP calls, Rovo actions, and UI resolvers emit structured non-PII audit metadata (surface, static action/tool name, outcome, status code, error category). Token, header, issue key, account ID, email, comment text, and ticket text values are never logged.
 - **Data source labeling:** `GateAnalysisResult.source` is included in UI, ADF reports, and MCP responses so mock demo data (`MOCK DEMO`) is never confused with live tenant state (`LIVE WORKSPACE`).
 - **Secret redaction:** `getMcpConfigSnippet` returns only a token placeholder, never `process.env.SHIPGUARD_MCP_BEARER_TOKEN`.
-- **Git hygiene:** `.gitignore` covers `mcp.json`, `.env*`, key/certificate files, `node_modules/`, `dist/`, `.forge/`, logs, and OS junk. `mcp.json`, `node_modules/`, and `dist/` are untracked from the Git index; local files remain on disk. If any token was ever committed, rotate it and scrub Git history before making the repository public; see `SECURITY.md`.
+- **Git hygiene:** `.gitignore` covers `mcp.json`, `.env*`, key/certificate files, `node_modules/`, `dist/`, `.forge/`, logs, and OS junk. `mcp.json`, `node_modules/`, and `dist/` are untracked from the Git index; local files remain on disk. The bearer token was rotated and verified after historical token material was found in public commits: the historical token returns HTTP `401`, the current rotated bearer works (HTTP `200`), and the current token appears in `0` of 28 historical commits. The repository remains public and no history rewrite was performed; the revoked token string and historical author-email metadata remain in Git history (owner decision whether to rewrite). See `SECURITY.md`.
 
 ### Operational rules
 
@@ -472,7 +473,9 @@ Store the resulting URL only in your local `mcp.json` (ignored by Git) or as the
 
 ### Seeder (`scripts/seed-demo.mjs`)
 
-The seeder is idempotent and uses standard Jira/Confluence REST APIs with Basic auth from environment variables supplied only to the local process. `ATLASSIAN_SITE` must be an HTTPS URL:
+The seeder is idempotent and uses standard Jira/Confluence REST APIs with Basic auth from environment variables supplied only to the local process. `ATLASSIAN_SITE` must be an HTTPS URL. Example (reference only; do not run against the populated `PROJ` project):
+
+**Status 2026-12-22:** live seeding already completed on the demo site (`PROJ-99`..`PROJ-108`, ADR-014, components, owners, and sign-off comments). **Do not rerun against the now-populated `PROJ` project** — the seeder expects a fresh `PROJ` for key alignment. The commands below are reference only; environment credentials were removed after seeding and `SHIPGUARD_USE_MOCK_GRAPH=true` remains active.
 
 ```powershell
 $env:ATLASSIAN_SITE = "https://<YOUR_SITE>"
@@ -502,7 +505,7 @@ Run with `--switch-live` to print the commands for switching from mock to live; 
 
 ### Mock demo path
 
-With `SHIPGUARD_USE_MOCK_GRAPH=true`, open `PROJ-101` in Jira and open the **ShipGuard Release Gate** panel:
+With `SHIPGUARD_USE_MOCK_GRAPH=true`, open `PROJ-101` in Jira, click the **9-dot grid icon** at the top-right of the issue header (`View app actions`), and choose **ShipGuard Release Gate**. Jira hides app issue panels by default; the panel renders in the center column above **Activity**. Wait 5–15 seconds for the analysis to finish:
 
 - Score: `20 / 100`
 - Tier: `BLOCKED`
@@ -528,7 +531,7 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 - The seeder creates one ADR page with current timestamps, so live drift is not stale until page history reflects older modifications; use mock mode for the scripted demo.
 - Do not read owner comment bodies into logs or responses; `PRIVACY.md` documents the in-memory-only processing.
 
-### Verification snapshot (this workspace, 2026-12-21)
+### Verification snapshot (this workspace, updated 2026-12-22)
 
 | Gate | Result |
 |------|--------|
@@ -541,8 +544,12 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 | Offline mock workspace verification (`SHIPGUARD_USE_MOCK_GRAPH=true node scripts/verify-mock-workspace.mjs`) | exit `0`; `Mock workspace OK: 21 entities; PROJ-101 20/BLOCKED; PROJ-102 55/REVIEW_REQUIRED; PROJ-103 100/SAFE_TO_SHIP` |
 | Offline edge-case suite (`SHIPGUARD_USE_MOCK_GRAPH=true SHIPGUARD_MCP_BEARER_TOKEN=<test-only-token> node scripts/verify-edge-cases.mjs`) | exit `0`; `Edge-case checks passed: 23` covering MCP auth/protocol errors, notification `202`, annotated strict schemas, enriched check output (`gateChecks`/`warnings`/`prSummaryMarkdown`), prototype pollution, oversized UTF-8 body, resolver context mismatch, token placeholder redaction, 21-entity all-tier fixtures, `UNAVAILABLE` fail-safe downgrade, PR-summary sanitization, score clamping at 0, duplicate mitigation guard (`alreadyExists` without a second Jira write), validators, and text/object sanitization |
 | Offline manifest validation with `@forge/manifest` `validate(false, 'manifest.yml')` | `success: true`, `errors: []`; `bom=false`, `nonAscii=0` |
-| `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | 2026-12-21: `forge lint` exit `0` (`No issues found.`); app v4.1.0 deployed to `development` (major version 4, `Success`; `MAJOR_VERSION_RULE` approved); Jira + Confluence upgrades completed and `forge install list` shows both `majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`; `mcpEndpoint` webtrigger exists and `SHIPGUARD_MCP_ENDPOINT_URL` is set; unauthenticated MCP endpoint returns HTTP `401`; authenticated smoke with the local 64-character `mcp.json` bearer passed `initialize 200`, notification `202`, `tools/list 200` (3 annotated tools), `PROJ-101` `20/BLOCKED/mock`, `PROJ-102` `55/REVIEW_REQUIRED/mock`, `PROJ-103` `100/SAFE_TO_SHIP/mock`, blocking graph (`PROJ-100` upstream, stale ADR `123456789` drift 47 days), and negative validation. |
-| `ATLASSIAN_EMAIL` / `ATLASSIAN_API_TOKEN` | Not set in this environment; the owner supplies them privately for optional seeding. `SHIPGUARD_USE_MOCK_GRAPH=true` stays active for the scripted demo. |
+| `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | 2026-12-21/22: `forge lint` exit `0` (`No issues found.`); app **v4.5.0** deployed to `development` (major version 4, `Success`; latest deploy `2026-12-21T13:35:42.788Z`); Jira + Confluence `Up-to-date` (`majorVersion 4 (Latest)`, `appVersion 4`); `mcpEndpoint` exists and `SHIPGUARD_MCP_ENDPOINT_URL` is set; unauthenticated MCP returns `401`; authenticated smoke with the current 64-character local bearer passed `initialize 200` (`2024-11-05`), notification `202`, `tools/list 200` (3 annotated tools), `PROJ-101` `20/BLOCKED/mock`, `PROJ-102` `55/REVIEW_REQUIRED/mock`, `PROJ-103` `100/SAFE_TO_SHIP/mock`, blocking graph (`PROJ-100` upstream, stale ADR `123456789` drift 47 days), invalid `issueKey` `-32602`, and no token/stack leaks. |
+| Token rotation and Git history | Rotated bearer verified: historical 32-character token from public commit `9731725` returns HTTP `401`; current 64-character local bearer returns HTTP `200`; current token appears in `0` of 28 historical commits. Repository is public; no history rewrite was performed, so the revoked token string and historical author-email metadata remain in history (owner decision). |
+| Live seeding (mock mode kept) | Demo data created on the site: project `PROJ` with `PROJ-99`..`PROJ-108` (including `PROJ-101`..`PROJ-103`), Confluence `ARCH` space + ADR-014 page, component owners, and idempotent owner sign-off comments; `SHIPGUARD_USE_MOCK_GRAPH=true` remains active so the fixture score stays deterministic. |
+| Jira issue panel live check | Verified live in Jira: `PROJ-101` `20/100 BLOCKED MOCK DEMO` (FAIL/FAIL/FAIL/PASS, 21 connected entities), `PROJ-102` `55/100 REVIEW_REQUIRED` (PASS/PASS/FAIL/FAIL), `PROJ-103` `100/100 SAFE_TO_SHIP` (all PASS, Aisha Rahman signed off). Panel actions on `PROJ-101`: **Show IDE MCP Config** returns the real webtrigger URL with only the placeholder bearer token; **Create Mitigation Subtask** created `PROJ-109` then reused `PROJ-109` on repeat click; **Post Audit Report to Jira** posted ADF comment `84903` (includes `20 / 100`, `BLOCKED`, `MOCK DEMO`, gate checks, warnings, risk signals); **Re-Evaluate Gate** refreshed the timestamp with the same score. |
+| Rovo Agent live check | **ShipGuard Release Gatekeeper** visible in Rovo Chat. Prompt `Is issue PROJ-101 safe to ship?` first showed a **Post Gate Report to Jira** confirmation card (cancelled), then answered `BLOCKED`, `20/100`, `PROJ-100`, `ADR-014` (47 days), `PROJ-99` (P1 `checkout-core`), owner sign-off PASS for Sarah Chen, deductions `-35/-20/-25`, and mitigations. Prompt `What blockers exist for PROJ-101?` returned the same blocker/ADR/incident summary and tier. Prompt `Create a mitigation subtask for PROJ-101.` created `PROJ-110` (Sub-task, parent `PROJ-101`) with a synthesized summary; repeating the same prompt and confirming reused `PROJ-110` with no new subtask. Rovo replies did not restate the `MOCK DEMO` label or Confluence page/account IDs in prose, and the optional prompt-injection attempt was blocked by Rovo's Acceptable Use Policy guardrail before reaching the app. |
+| `ATLASSIAN_EMAIL` / `ATLASSIAN_API_TOKEN` | Not stored and not present in the environment; env vars were removed after the owner's private live seeding run. `SHIPGUARD_USE_MOCK_GRAPH=true` stays active for the scripted demo. |
 
 ---
 
@@ -554,7 +561,7 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 - **Design:** native Jira issue panel with tier and source lozenges, verdict message, context warnings, four-check gate matrix, deterministic PR summary, cited evidence, mitigations, actions, and MCP config viewer.
 - **Potential impact:** catches blockers, stale ADRs, repeated component incidents, and missing/unverified owner sign-off before release.
 - **Innovation:** the same deterministic gate spans Jira UI, Rovo Chat, and local IDE MCP clients without LLM-credit dependence; fail-safe `UNAVAILABLE` handling and duplicate-safe mitigation writes prevent false confidence and duplicate tickets.
-- **Presentation:** `DEMO_AND_SUBMISSION_KIT.md` contains the 4m30s storyboard, Devpost copy, judge instructions, and final checklist. `docs/installation-and-judge-guide.md` is the fill-in-ready install/trial guide with placeholders for the demo site, app ID, and MCP webtrigger URL.
+- **Presentation:** `DEMO_AND_SUBMISSION_KIT.md` contains the 4m30s storyboard, Devpost copy, judge instructions, and final checklist. `docs/installation-and-judge-guide.md` is the install/trial guide pre-filled with the demo site, app ID, webtrigger URL, and current live-verification status (no secret values). `docs/PANDUAN_AKSI_1-3_BAHASA_BAYI.md` is the simple Indonesian step-by-step verification guide.
 
 ### Troubleshooting
 
@@ -565,7 +572,10 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 | Panel shows `UNAVAILABLE` check and a context warning | Confluence, incident, owner, or sign-off-comment lookup failed in live mode | Check the app install and scopes on both products; `SAFE_TO_SHIP` is deliberately downgraded to `REVIEW_REQUIRED` until context is readable |
 | MCP `401` after fresh setup | Token missing, shorter than 16 chars, or app not redeployed | Set encrypted variable, then `forge deploy -e development --non-interactive` |
 | Confluence context empty | App not installed on Confluence or CQL has no match | Upgrade install on Confluence; check page contains the issue key |
-| Panel shows no analysis | App install is stale after manifest change | Run both `forge install --upgrade` commands |
+| Panel shows no analysis | Panel was not opened from the Apps menu, or app install is stale after manifest change | Click the 9-dot `View app actions` icon at the top-right of the issue header → **ShipGuard Release Gate** (panel opens above Activity); if it still fails, run both `forge install --upgrade` commands |
+| Rovo shows a `Please review` card before answering | Rovo asks permission to run a write action (`Post Gate Report to Jira` or `Create Mitigation Subtask`) | Click **Cancel** to skip writing (for example to avoid a duplicate audit comment on `PROJ-101`); only confirm Create Mitigation if the summary is correct |
+| Rovo answer does not repeat `MOCK DEMO` | Model prose omits the source label/page IDs | Expected model behavior; source label is always in the Jira panel, MCP output, and audit comment |
+| Rovo refuses an instruction-like prompt with an Acceptable Use Policy message | Rovo platform guardrail | Not a ShipGuard error; optional prompt-injection test is N/A |
 | `forge deploy` manifest error | Wrong module key/schema | Use top-level `action:` modules and `actions:` list in `rovo:agent`; run `forge lint` |
 | `npm audit` reports a `prosemirror-view` advisory | Transitive `@forge/react`/`@forge/bridge` chain pins `prosemirror-view < 1.42.3` | Keep `overrides.prosemirror-view` at `1.44.4`; do not downgrade `@forge/react` or `@forge/bridge` |
 | `forge lint` / `forge deploy` reports `NOT_LOGGED_IN` | No Forge CLI session and no `FORGE_EMAIL` / `FORGE_API_TOKEN` | Run `forge login`, then rerun the section 9 commands |

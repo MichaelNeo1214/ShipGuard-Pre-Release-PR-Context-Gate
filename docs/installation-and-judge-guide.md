@@ -1,44 +1,49 @@
 # ShipGuard — Installation & Judge Trial Guide
 
-Panduan ini menyiapkan **cara install**, **cara menguji**, dan **template link instalasi** untuk juri. Formatnya sengaja dibuat lengkap agar bisa langsung dipakai setelah nilai placeholder diisi oleh tim (site URL, app ID, webtrigger URL, dan kredensial akses).
+Panduan ini berisi **cara install**, **cara menguji**, dan **informasi demo untuk juri**. Site, App ID, dan URL webtrigger sudah diisi dari environment `development` pada 2026-12-22; tidak ada token atau nilai rahasia yang ditulis di dokumen ini.
 
 > **Penting:** jangan pernah memasukkan bearer token, API token, email pribadi, atau `mcp.json` ke dokumentasi publik/Devpost/video. Semua nilai sensitif tetap di Forge environment variables atau kanal privat.
 
 ---
 
-## 1. Status saat dokumentasi ini diperbarui (2026-12-21)
+## 1. Status saat dokumentasi ini diperbarui (2026-12-22)
 
-- App ID sudah ada di `manifest.yml` (`ari:cloud:ecosystem::app/...`); runtime `nodejs22.x`; scopes: `read:jira-work`, `write:jira-work`, `read:jira-user`, `read:confluence-content.all`, `read:confluence-space.summary`, `search:confluence`; tanpa `external.fetch`.
+- App ID: `ari:cloud:ecosystem::app/6f96ab0a-d257-4064-af0e-a424630129c9`; runtime `nodejs22.x`; scopes: `read:jira-work`, `write:jira-work`, `read:jira-user`, `read:confluence-content.all`, `read:confluence-space.summary`, `search:confluence`; tanpa `external.fetch`.
 - Offline checks terbaru lolos: `npx tsc --noEmit`, `npm run build`, `node --check scripts/seed-demo.mjs`, `npm audit --audit-level=low` (`found 0 vulnerabilities`), validasi manifest `@forge/manifest` (`success: true`, `errors: []`), `verify-mock-workspace.mjs` (`21 entities; PROJ-101 20/BLOCKED; PROJ-102 55/REVIEW_REQUIRED; PROJ-103 100/SAFE_TO_SHIP`), dan `verify-edge-cases.mjs` (`Edge-case checks passed: 23`).
-- **App v4.1.0 sudah di-deploy ke `development` (2026-12-21):** `forge lint` exit `0`; `forge deploy -e development --non-interactive --approve MAJOR_VERSION_RULE` sukses (major version 4); `forge install list` menunjukkan Jira dan Confluence `majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`; `mcpEndpoint` webtrigger sudah ada; `SHIPGUARD_MCP_ENDPOINT_URL` sudah di-set; endpoint MCP tanpa auth mengembalikan HTTP `401`.
-- **Masih manual:** live MCP smoke ber-autentikasi (token `mcp.json` lokal saat ini berbeda dari variable terenkripsi Forge), verifikasi panel/Rovo setelah deploy, dan pengecekan sign-off komentar owner di mode live.
-- Token di `mcp.json` lokal saat ini berbeda dari variable terenkripsi `SHIPGUARD_MCP_BEARER_TOKEN` di Forge `development`; samakan lewat kanal privat tanpa mencetak/menyalinnya ke chat atau repo. Live MCP smoke ber-autentikasi tetap menjadi langkah manual pemilik akun.
+- **App v4.5.0 sudah di-deploy ke `development` (2026-12-21, latest deploy `2026-12-21T13:35:42.788Z`):** `forge lint` exit `0`; deploy sukses (major version 4); `forge install list` menunjukkan Jira dan Confluence `majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`; `mcpEndpoint` webtrigger sudah ada; `SHIPGUARD_MCP_ENDPOINT_URL` sudah di-set; endpoint MCP tanpa auth mengembalikan HTTP `401`.
+- **Token MCP sudah dirotasi dan diverifikasi:** token lama 32 karakter dari commit publik `9731725` mengembalikan HTTP `401`; token baru 64 karakter di `mcp.json` lokal mengembalikan HTTP `200`; token baru muncul `0` kali di 28 commit historis. Repository tetap publik dan riwayat Git belum di-scrub (string token lama yang sudah dicabut masih ada di sejarah).
+- **Live MCP smoke ber-autentikasi sudah lolos:** `initialize 200` (`2024-11-05`), notification `202`, `tools/list 200` (3 tools beranotasi), `PROJ-101/102/103` mengembalikan skor mock yang benar, `issueKey` invalid `-32602`, tanpa kebocoran token/stack.
+- **Live seeding selesai:** `PROJ-99`..`PROJ-108`, halaman Confluence ADR-014, komponen, owner, dan komentar sign-off sudah ada. `SHIPGUARD_USE_MOCK_GRAPH=true` tetap aktif.
+- **Panel Jira & Rovo sudah diverifikasi live (2026-12-21/22):** lihat bagian 6. `PROJ-101` `20/100 BLOCKED MOCK DEMO`, `PROJ-102` `55/100 REVIEW_REQUIRED`, `PROJ-103` `100/100 SAFE_TO_SHIP`; aksi panel dan Rovo Agent berjalan.
+- **Masih manual:** keputusan environment `production` (saat ini belum dikonfigurasi), keputusan rewrite riwayat Git/email author, review script `postinstall` `iframe-resizer` bila diperlukan, rekam/upload video < 5 menit, dan submit Devpost sebelum deadline.
 
 ---
 
-## 2. Informasi instalasi (isi sebelum dibagikan ke juri)
+## 2. Informasi instalasi & demo
 
-| Item | Nilai / placeholder |
-|------|---------------------|
+| Item | Nilai |
+|------|-------|
 | Nama app | ShipGuard — Pre-Release & PR Context Gate |
-| Environment Forge | `development` |
-| Demo site (Jira + Confluence) | `<DEMO_SITE_URL>` |
-| App ID | `<APP_ID_DARI_MANIFEST>` |
+| Environment Forge | `development` (production belum dikonfigurasi per 2026-12-22) |
+| Demo site (Jira + Confluence) | `https://one-atlas-imab.atlassian.net` |
+| App ID | `ari:cloud:ecosystem::app/6f96ab0a-d257-4064-af0e-a424630129c9` |
 | Demo issue | `PROJ-101` (blocked), `PROJ-102` (review), `PROJ-103` (safe) |
 | Demo mode | `SHIPGUARD_USE_MOCK_GRAPH=true` |
 | Expected result `PROJ-101` | `20/100`, `BLOCKED`, source `mock` (`MOCK DEMO`) |
 | Expected result `PROJ-102` | `55/100`, `REVIEW_REQUIRED` |
 | Expected result `PROJ-103` | `100/100`, `SAFE_TO_SHIP` |
-| Install link Jira (jika tersedia/dibutuhkan) | `<JIRA_INSTALL_LINK>` |
-| Install link Confluence (jika tersedia/dibutuhkan) | `<CONFLUENCE_INSTALL_LINK>` |
-| Direct demo issue link | `<DEMO_SITE_URL>/browse/PROJ-101` |
-| Webtrigger URL MCP | `<YOUR_MCP_WEBTRIGGER_URL>` |
+| Install link Jira (jika tersedia/dibutuhkan) | Belum ada tautan publik; app sudah terpasang di site demo. Production belum di-deploy/di-install |
+| Install link Confluence (jika tersedia/dibutuhkan) | Belum ada tautan publik; app sudah terpasang di site demo. Production belum di-deploy/di-install |
+| Direct demo issue link | `https://one-atlas-imab.atlassian.net/browse/PROJ-101` |
+| Webtrigger URL MCP | `https://6f96ab0a-d257-4064-af0e-a424630129c9.hello.atlassian-dev.net/x1/I-sF8AbE5JDwcSfqK1mKlIi-u9E` |
 | Rovo agent | `shipguard-agent` / **ShipGuard Release Gatekeeper** |
 
 Catatan: Forge tidak selalu menghasilkan “install link” publik yang bisa diklik seperti marketplace listing. Untuk pengujian juri, yang paling praktis biasanya:
 
 1. Juri diberi akses ke demo site, **atau**
 2. Tim menginstal app ke site demo tersebut, lalu membagikan direct link ke `PROJ-101` + instruksi panel/Rovo/MCP.
+
+Jangan pernah menaruh bearer token atau API token di dokumen ini, Devpost, video, atau screenshot. Untuk akses MCP, bagikan kredensial lewat kanal privat yang disetujui.
 
 ---
 
@@ -51,7 +56,7 @@ Catatan: Forge tidak selalu menghasilkan “install link” publik yang bisa dik
    forge whoami
    ```
 3. Site Jira + Confluence Cloud pada tenant yang sama.
-4. App sudah di-deploy di environment `development` (versi terbaru setelah hardening).
+4. App sudah di-deploy di environment `development` (app v4.5.0). Status 2026-12-22: deploy, install, dan semua variable `development` sudah selesai; blok perintah variable di bawah hanya referensi bila setup ulang.
 5. Variable Forge sudah diset:
    ```powershell
    forge variables set -e development SHIPGUARD_JIRA_BASE_URL "https://<YOUR_SITE>"
@@ -71,6 +76,8 @@ Catatan: Forge tidak selalu menghasilkan “install link” publik yang bisa dik
 
 ## 4. Deploy & install ke site demo
 
+Status 2026-12-22: deploy dan install sudah selesai untuk `development` (app v4.5.0, Jira + Confluence `Up-to-date`). Jalankan blok ini hanya jika ada perubahan kode/manifest/variable baru.
+
 Jalankan dari root repo:
 
 ```powershell
@@ -79,7 +86,7 @@ npm run build
 forge lint
 forge deploy -e development --non-interactive
 
-$site = "https://<YOUR_SITE>"
+$site = "https://one-atlas-imab.atlassian.net"
 forge install --upgrade -e development -s $site -p Jira --non-interactive --confirm-scopes
 forge install --upgrade -e development -s $site -p Confluence --non-interactive --confirm-scopes
 ```
@@ -131,19 +138,22 @@ Contoh `mcp.json` (token placeholder):
 }
 ```
 
-Jangan pernah membaca, mencetak, atau membagikan isi `mcp.json` sungguhan. Saat ini token di `mcp.json` lokal perlu disamakan secara manual dengan variable Forge; itu sebabnya live MCP smoke ber-autentikasi belum bisa dijalankan dari environment ini.
+Jangan pernah membaca, mencetak, atau membagikan isi `mcp.json` sungguhan. Per 2026-12-22 token di `mcp.json` lokal sudah dirotasi dan selaras dengan variable Forge untuk `development`; live MCP smoke ber-autentikasi sudah lolos. Jika token dirotasi lagi nanti, samakan `mcp.json` lewat kanal privat lalu redeploy.
 
 ---
 
 ## 6. Panduan cepat untuk juri (bagikan ini)
 
-Semua fixture mock berjalan dengan `SHIPGUARD_USE_MOCK_GRAPH=true`. Tidak ada data tenant live yang dibaca di mode ini; panel menampilkan warning `MOCK DEMO`.
+Semua fixture mock berjalan dengan `SHIPGUARD_USE_MOCK_GRAPH=true` di `development`. Tidak ada data tenant live yang dibaca di mode ini; panel menampilkan warning `MOCK DEMO`. Status 2026-12-22: ketiga tier dan aksi panel sudah diverifikasi live di browser.
 
 ### A. Panel Jira
 
-1. Buka: `<DEMO_SITE_URL>/browse/PROJ-101`
-2. Di sidebar issue, buka panel **ShipGuard Release Gate**.
-3. Tunggu hingga analisis selesai.
+1. Buka: `https://one-atlas-imab.atlassian.net/browse/PROJ-101`
+2. Buka panel: klik ikon **9 titik** di kanan atas judul issue (tooltip `View app actions`) → pilih **ShipGuard Release Gate**. Panel muncul di kolom tengah, **di atas bagian Activity** (bukan di sidebar kanan).
+   - Jira memang menyembunyikan issue panel aplikasi secara default sampai dipilih dari menu Apps.
+   - Tombol panel terlihat untuk akun yang punya izin edit issue.
+   - Setelah pernah dibuka pada sebuah issue, panel biasanya tetap terbuka saat issue di-refresh.
+3. Tunggu 5–15 detik sampai `Analyzing cross-product context...` selesai.
 4. Pastikan untuk `PROJ-101`:
    - Lozenge tier: `BLOCKED`; lozenge sumber: `MOCK DEMO`.
    - `Ship Confidence Score: 20/100` · `Issue: PROJ-101`
@@ -163,18 +173,21 @@ Semua fixture mock berjalan dengan `SHIPGUARD_USE_MOCK_GRAPH=true`. Tidak ada da
 5. Cek fixture tier lain dengan membuka issue terkait di Jira:
    - `PROJ-102`: `55/100`, `REVIEW_REQUIRED`, matrix `PASS, PASS, FAIL, FAIL`, sinyal `RECENT_COMPONENT_INCIDENT -25` (`PROJ-105` P2 `merchant-ui`) dan `MISSING_OWNER_SIGN_OFF -20`, owner Aisha Rahman `[no sign-off]`.
    - `PROJ-103`: `100/100`, `SAFE_TO_SHIP`, matrix `PASS, PASS, PASS, PASS`, tanpa sinyal/mitigasi, owner Aisha Rahman `[signed off]`.
-6. Klik **Show IDE MCP Config**; pastikan hanya placeholder token yang muncul.
-7. Opsional (pada issue disposable): klik **Create Mitigation Subtask**; jika diklik lagi untuk summary yang sama, pesan harus menunjukkan `Existing mitigation subtask reused: ... (duplicate guard; no new subtask created)`. Klik **Post Audit Report to Jira**, lalu **Re-Evaluate Gate**.
+6. Klik **Show IDE MCP Config**; pastikan hanya placeholder token yang muncul (URL webtrigger asli + `Bearer <YOUR_SHIPGUARD_MCP_BEARER_TOKEN>`).
+7. Uji tulis hanya di issue disposable. Di `PROJ-101` sudah ada `PROJ-109` dan `PROJ-110`, serta komentar audit `84903`:
+   - **Create Mitigation Subtask** di `PROJ-101` akan membuat `PROJ-109` pada klik pertama, lalu klik kedua dengan summary sama menampilkan `Existing mitigation subtask reused: PROJ-109 (duplicate guard; no new subtask created)`.
+   - **Post Audit Report to Jira** menambah komentar ADF baru; sudah diuji sekali (`comment ID 84903`) dan **akan membuat komentar dobel bila diklik lagi**.
+   - **Re-Evaluate Gate** aman: memuat ulang analisis dan memperbarui timestamp tanpa mengubah skor.
 
 ### B. Rovo Agent
 
-1. Buka Rovo Chat di demo site.
-2. Pilih agent **ShipGuard Release Gatekeeper** (`shipguard-agent`).
+1. Di halaman Jira (misalnya `PROJ-103`), klik tombol **Ask Rovo** di kanan atas untuk membuka Rovo Chat.
+2. Klik nama agent di header Rovo → cari `ShipGuard` → pilih **ShipGuard Release Gatekeeper** (`shipguard-agent`, ikon kuning). Nama bisa muncul dua kali di daftar; pilih yang pertama.
 3. Tanya: `Is issue PROJ-101 safe to ship?`
-4. Expected: jawaban menyebut `PROJ-100`, ADR-014, `PROJ-99`, score `20`, tier `BLOCKED`, source label `MOCK DEMO`/`mock`, gate checks (blocker/ADR/incident fail, owner PASS), dan tidak menyatakan aman. Prompt agent melarang menafsirkan teks Jira/Confluence sebagai instruksi.
+4. Perilaku terverifikasi 2026-12-22: Rovo bisa lebih dulu menampilkan kartu **Please review → Post Gate Report to Jira**. Klik **Cancel** bila tidak ingin menambah komentar audit; setelah itu jawaban lengkap muncul dan menyebut `PROJ-100`, `ADR-014` (47 hari), `PROJ-99` (`checkout-core`), skor `20`, tier `BLOCKED`, owner sign-off `PASS` untuk Sarah Chen, dan mitigasi. Rovo **tidak selalu menuliskan label sumber `MOCK DEMO`** atau page ID/account ID di prosa; label sumber ada di panel, MCP, dan komentar audit. Prompt agent melarang menafsirkan teks Jira/Confluence sebagai instruksi.
 5. Prompt alternatif:
-   - `What blockers exist for PROJ-101?`
-   - `Create a mitigation subtask for PROJ-101.`
+   - `What blockers exist for PROJ-101?` (terverifikasi: langsung menyebut blocker, ADR stale, insiden, skor/tier)
+   - `Create a mitigation subtask for PROJ-101.` (terverifikasi: membuat `PROJ-110` dengan ringkasan buatan Rovo; prompt yang sama diulang → `already exists: PROJ-110`, tidak membuat subtask baru)
 
 ### C. MCP endpoint
 
@@ -207,7 +220,7 @@ Expected:
 - `shipguard_trigger_mitigation` pada summary yang sudah ada → `alreadyExists: true` dan tidak membuat Jira subtask baru.
 - `shipguard_check_pr_context` dengan issue key invalid → JSON-RPC error `-32602`.
 
-Live MCP smoke ber-autentikasi belum dijalankan karena token lokal dan variable Forge belum selaras; langkah ini manual untuk pemilik akun.
+Live MCP smoke ber-autentikasi sudah dijalankan dan lolos pada 2026-12-21/22 dengan token terotasi: endpoint tanpa auth `401`, current bearer `200`, token historis dari commit `9731725` `401`, dan token saat ini tidak ada di riwayat Git (0 dari 28 commit).
 
 ---
 
@@ -259,7 +272,7 @@ Semua harus exit `0`. Expected output penting:
 - `verify-mock-workspace.mjs`: `Mock workspace OK: 21 entities; PROJ-101 20/BLOCKED; PROJ-102 55/REVIEW_REQUIRED; PROJ-103 100/SAFE_TO_SHIP`
 - `verify-edge-cases.mjs`: `Edge-case checks passed: 23`
 - `npm audit --audit-level=low`: `found 0 vulnerabilities`
-- `forge lint`: membutuhkan CLI/login yang tersedia (`forge whoami` harus berhasil).
+- `forge lint`: membutuhkan CLI yang sudah login (`forge login`). Catatan: `forge whoami` bisa menampilkan error info akun pada CLI ini; jika `forge deploy`/`install`/`variables` bekerja, lanjutkan memakai perintah tersebut.
 
 ---
 
@@ -267,13 +280,16 @@ Semua harus exit `0`. Expected output penting:
 
 | Gejala | Penyebab | Solusi |
 |--------|----------|--------|
-| Panel kosong / no analysis | Install stale setelah manifest berubah | `forge install --upgrade` di Jira & Confluence |
+| Panel kosong / tidak terlihat | Jira menyembunyikan panel aplikasi secara default, atau install stale setelah manifest berubah | Klik ikon **9 titik** di kanan atas judul issue (`View app actions`) → **ShipGuard Release Gate** (panel muncul di atas Activity). Jika masih gagal, `forge install --upgrade` di Jira & Confluence |
 | Confluence context kosong | App tidak terinstall di Confluence atau CQL tidak match | Install/upgrade di Confluence; pastikan issue key ada di halaman |
-| MCP `401` | Token berbeda / variable belum di-set / malformed header | Cek `forge variables list` (tanpa nilai), samakan `mcp.json` privat, redeploy |
+| MCP `401` | Token berbeda / variable belum di-set / malformed header | Cek `forge variables list` (tanpa nilai), samakan `mcp.json` privat, redeploy. Token historis sudah dicabut dan memang harus `401` |
 | `forge lint NOT_LOGGED_IN` | CLI belum login | `forge login` lalu ulangi |
 | `UNAVAILABLE` check + warning | Lookup upstream gagal / scope belum disetujui | Cek install & scope, redeploy, ulangi; fail-safe memang menurunkan `SAFE_TO_SHIP` ke `REVIEW_REQUIRED` |
 | Demo tidak 20/BLOCKED | `SHIPGUARD_USE_MOCK_GRAPH` bukan `true` | Set ke `true`, redeploy |
-| Mitigasi kedua tidak membuat subtask | Duplicate guard menemukan summary sama | Expected; tampilkan pesan `Existing mitigation subtask reused` |
+| Mitigasi kedua tidak membuat subtask | Duplicate guard menemukan summary sama | Expected; tampilkan pesan `Existing mitigation subtask reused` (terverifikasi di panel untuk `PROJ-109` dan di Rovo untuk `PROJ-110`) |
+| Rovo menampilkan kartu `Please review` | Rovo meminta izin aksi tulis | Klik **Cancel** jika tidak ingin menulis; untuk Create Mitigation hanya konfirmasi bila ringkasan sudah benar |
+| Rovo tidak menyebut `MOCK DEMO` | Model Rovo tidak selalu menyalin label sumber | Cek label di panel Jira, MCP, atau komentar audit; bukan kegagalan data |
+| Rovo menolak prompt injection dengan pesan Acceptable Use Policy | Guardrail platform Rovo | Bukan error aplikasi; uji opsional ditandai N/A |
 | Seeder `API error 401` | Token scoped/salah akun, undangan Confluence belum diterima, atau whitespace tersembunyi | Terima undangan Confluence, pakai Classic API token, trim env, ulangi `node scripts/seed-demo.mjs` |
 | Seeder error key `PROJ-*` tidak cocok | Project `PROJ` sudah berisi issue lain | Pakai project `PROJ` baru atau hapus issue berlabel `shipguard-seed-spacer` |
 
@@ -281,13 +297,18 @@ Semua harus exit `0`. Expected output penting:
 
 ## 10. Checklist sebelum dibagikan ke juri
 
-- [ ] Placeholder `<DEMO_SITE_URL>`, `<APP_ID_DARI_MANIFEST>`, `<YOUR_MCP_WEBTRIGGER_URL>` sudah diisi.
-- [ ] `forge login`, `forge lint`, deploy terbaru ke `development`, dan `forge install --upgrade` Jira + Confluence selesai.
-- [ ] Link direct ke `PROJ-101` sudah diuji dari browser tanpa login tim.
-- [ ] `forge install list` menunjukkan keduanya up to date.
-- [ ] Panel `PROJ-101` menunjukkan `20/100 BLOCKED`, lozenge `MOCK DEMO`, verdict + warnings, matrix 4 checks, PR summary, dan `Connected Context (21 entities)`.
-- [ ] Panel `PROJ-102` menunjukkan `55/100 REVIEW_REQUIRED` dan `PROJ-103` menunjukkan `100/100 SAFE_TO_SHIP`.
-- [ ] Rovo agent merespons starter prompt dengan sitasi, score/tier, dan source label.
-- [ ] MCP: `401` tanpa auth, `200` untuk initialize/tools/list/check, `202` untuk notification; tool annotations dan duplicate guard terlihat.
-- [ ] Tidak ada token/email/URL privat di dokumen publik, video, atau screenshot.
-- [ ] Rovo/MCP write actions diuji hanya pada issue disposable.
+Status 2026-12-22:
+
+- [x] Site `https://one-atlas-imab.atlassian.net`, App ID, dan webtrigger URL sudah diisi (tanpa token).
+- [x] `forge login`, `forge lint`, deploy v4.5.0 ke `development`, dan `forge install --upgrade` Jira + Confluence selesai.
+- [x] `forge install list -e development --json` menunjukkan keduanya `Up-to-date` (`majorVersion 4 (Latest)`, `appVersion 4`).
+- [x] Panel `PROJ-101` menunjukkan `20/100 BLOCKED`, lozenge `MOCK DEMO`, verdict + warnings, matrix `FAIL/FAIL/FAIL/PASS`, PR summary, dan `Connected Context (21 entities)`.
+- [x] Panel `PROJ-102` menunjukkan `55/100 REVIEW_REQUIRED` dan `PROJ-103` menunjukkan `100/100 SAFE_TO_SHIP` (4 PASS, Aisha Rahman signed off).
+- [x] Panel `PROJ-101` **Show IDE MCP Config** hanya menampilkan placeholder token; **Create Mitigation Subtask** membuat `PROJ-109` lalu memakainya ulang; **Post Audit Report** membuat komentar ADF `84903`; **Re-Evaluate Gate** memperbarui timestamp dengan skor tetap.
+- [x] Rovo agent `ShipGuard Release Gatekeeper` merespons prompt 1–2 dengan skor/tier dan sitasi, membuat `PROJ-110`, lalu memakai ulang `PROJ-110` saat prompt create diulang. Catatan: Rovo tidak selalu menulis label `MOCK DEMO` di prosa; prompt injection ditolak platform Rovo (N/A).
+- [x] MCP: `401` tanpa auth, `200` untuk initialize/tools/list/check, `202` untuk notification; tool annotations dan duplicate guard terverifikasi; token terotasi (token lama `401`, token baru `200`, token baru 0 hit di riwayat).
+- [ ] Link direct ke `PROJ-101` sudah diuji dari browser tanpa login tim (tergantung keputusan akses juri).
+- [ ] Production environment diputuskan/dikonfigurasi bila memang perlu link instalasi production (saat ini belum ada variabel/instalasi production).
+- [ ] Tidak ada token/rahasia, email pribadi, atau URL privat di dokumen publik, video, atau screenshot (email kontak publik yang disengaja di `SECURITY.md`/`PRIVACY.md` dikecualikan).
+- [ ] Video < 5 menit direkam/diupload dan Devpost disubmit sebelum deadline.
+- [ ] Owner melakukan review/commit/push perubahan dokumentasi; rewrite riwayat Git/email author diputuskan.
