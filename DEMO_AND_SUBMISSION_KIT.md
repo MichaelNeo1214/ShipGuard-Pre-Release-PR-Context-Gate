@@ -175,8 +175,8 @@ For the full installation/deploy/webtrigger walkthrough plus a shareable judge t
 ### Prerequisites
 
 - Access to the Jira + Confluence demo site: `https://one-atlas-imab.atlassian.net`
-- Installed app on both Jira and Confluence in `development` (`Up-to-date`, major version 4; production not configured)
-- Demo issues: `PROJ-101` (blocked), `PROJ-102` (review), `PROJ-103` (safe) with mock mode `SHIPGUARD_USE_MOCK_GRAPH=true`
+- Installed app on both Jira and Confluence in `development` (v4.5.0, major version 4) and `production` (v2.1.0, major version 2), both `Up-to-date` on the demo site
+- Demo issues: `PROJ-101` (blocked), `PROJ-102` (review), `PROJ-103` (safe) with mock mode `SHIPGUARD_USE_MOCK_GRAPH=true` in both environments
 - Live-mode data already seeded by `scripts/seed-demo.mjs`; mock mode stays active for deterministic scores
 
 ### A. Test the Jira issue panel
@@ -211,10 +211,10 @@ For the full installation/deploy/webtrigger walkthrough plus a shareable judge t
 
 ### C. Test the MCP endpoint
 
-Use the current webtrigger URL and bearer token from the private demo instructions. A quick PowerShell check (token placeholder shown; never record or publish the real value):
+Use the production webtrigger URL and bearer token from the private demo instructions (the same rotated 64-character bearer token is configured in both `development` and `production`). A quick PowerShell check (token placeholder shown; never record or publish the real value):
 
 ```powershell
-$url = "https://6f96ab0a-d257-4064-af0e-a424630129c9.hello.atlassian-dev.net/x1/I-sF8AbE5JDwcSfqK1mKlIi-u9E"
+$url = "https://6f96ab0a-d257-4064-af0e-a424630129c9.hello.atlassian-dev.net/x1/ASiHaPLzhR5mqTSlZxPtDfzfyIo"
 $token = "<YOUR_SHIPGUARD_MCP_BEARER_TOKEN>"
 $headers = @{ Authorization = "Bearer $token" }
 
@@ -285,17 +285,18 @@ Expected key outputs:
 - [ ] Read `AUDIT_SECURITY_PRIVACY_REPORT.md`, `SECURITY.md`, and `PRIVACY.md`; LICENSE (MIT) and contacts are already in place.
 - [x] Rotate `SHIPGUARD_MCP_BEARER_TOKEN` and verify: historical 32-character token from commit `9731725` returns HTTP `401`; current 64-character local bearer returns HTTP `200`; current token appears `0` times in 28 historical commits. No history rewrite was run; the revoked token string and historical author-email metadata remain in the public Git history (owner decision whether to scrub/squash). Never print a token.
 - [x] Final `forge deploy -e development --non-interactive` exits `0` on the current hardened code (v4.5.0 deployed 2026-12-21, latest deploy `2026-12-21T13:35:42.788Z`, major version 4, `MAJOR_VERSION_RULE` approved).
-- [x] `forge install --upgrade` completed for both Jira and Confluence.
-- [x] `forge install list -e development --json` shows both products up to date (`majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`).
-- [x] `forge variables list -e development --json` contains required keys only; no values printed (`SHIPGUARD_MCP_ENDPOINT_URL` is set).
-- [x] `mcpEndpoint` webtrigger exists and returns `401` without auth.
+- [x] `forge deploy -e production --non-interactive` exits `0`: production v2.1.0 deployed (latest deploy `2026-12-21T18:33:01.926Z`, major version 2), Jira + Confluence production installs `Up-to-date` (`majorVersion 2 (Latest)`, `appVersion 2`), production `mcpEndpoint` webtrigger and `SHIPGUARD_MCP_ENDPOINT_URL` set; live MCP smoke production passed.
+- [x] `forge install --upgrade` completed for both Jira and Confluence (development and production).
+- [x] `forge install list -e development --json` shows both products up to date (`majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`); `forge install list -e production --json` shows both `majorVersion 2 (Latest)`, `appVersion 2`, `Up-to-date`.
+- [x] `forge variables list -e development --json` and `forge variables list -e production --json` contain required keys only; no values printed (`SHIPGUARD_MCP_ENDPOINT_URL` and encrypted bearer set in both).
+- [x] `mcpEndpoint` webtrigger exists in development and production and returns `401` without auth.
 
 ### Forge CLI login, deployment, and live MCP secret step
 
-- [x] Forge CLI logged in as `DeVertoX`; `forge lint` exit `0`; deployed v4.5.0 to `development` (latest deploy `2026-12-21T13:35:42.788Z`, major version 4); `forge install --upgrade` completed for Jira + Confluence (`Up-to-date`); `forge webtrigger list` succeeded and `SHIPGUARD_MCP_ENDPOINT_URL` was set and redeployed.
+- [x] Forge CLI logged in as `DeVertoX`; `forge lint` exit `0`; deployed v4.5.0 to `development` (latest deploy `2026-12-21T13:35:42.788Z`, major version 4) and v2.1.0 to `production` (latest deploy `2026-12-21T18:33:01.926Z`, major version 2); `forge install --upgrade` completed for Jira + Confluence in both environments (`Up-to-date`); `forge webtrigger list` succeeded and `SHIPGUARD_MCP_ENDPOINT_URL` was set and redeployed in both.
 - [x] Local `mcp.json` is untracked and its token is not read by scripts in this repository; token rotation is complete and the local bearer is aligned with the encrypted Forge `development` variable. Never print or commit it.
-- [x] Re-ran the live MCP smoke test: unauthenticated returns `401`; `initialize` and `tools/list` return HTTP `200`; `notifications/initialized` returns `202`; `shipguard_check_pr_context` returns `20 / BLOCKED` with `gateChecks`, `warnings`, and `prSummaryMarkdown` in mock mode; `PROJ-102` returns `55 / REVIEW_REQUIRED`; `PROJ-103` returns `100 / SAFE_TO_SHIP`; invalid issue key returns `-32602`.
-- [x] Do not unset the Forge variable; if the token is rotated again, update local `mcp.json` privately and redeploy. The historical token is revoked (`401`); if history scrubbing is required by policy, decide separately.
+- [x] Re-ran the live MCP smoke test on development and production: unauthenticated returns `401`; `initialize` and `tools/list` return HTTP `200`; `notifications/initialized` returns `202`; `shipguard_check_pr_context` returns `20/BLOCKED/mock` for `PROJ-101` (with `gateChecks`, `warnings`, and `prSummaryMarkdown`); `PROJ-102` returns `55/REVIEW_REQUIRED`; `PROJ-103` returns `100/SAFE_TO_SHIP`; invalid issue key returns `-32602`; token is absent from responses.
+- [x] Do not unset the Forge variable; if the token is rotated again, update local `mcp.json` privately and update the encrypted variable in both `development` and `production`, then redeploy both. The historical token is revoked (`401`); if history scrubbing is required by policy, decide separately. Production uses the same rotated bearer token as development; production webtrigger: `https://6f96ab0a-d257-4064-af0e-a424630129c9.hello.atlassian-dev.net/x1/ASiHaPLzhR5mqTSlZxPtDfzfyIo`.
 
 ### Demo workspace and browser checks
 

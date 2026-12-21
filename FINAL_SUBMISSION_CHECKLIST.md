@@ -29,12 +29,13 @@ This tracker covers only the manual, interactive, and live steps that cannot run
 - [x] Live seeding completed on the demo site: `PROJ-99`..`PROJ-108`, Confluence ADR-014 page, component owners, and owner sign-off comments exist; `SHIPGUARD_USE_MOCK_GRAPH=true` remains active
 - [x] Live Jira panel verified for `PROJ-101`, `PROJ-102`, `PROJ-103`, including all four panel actions on `PROJ-101` (see section 5)
 - [x] Rovo Agent `ShipGuard Release Gatekeeper` verified live for security/blocker prompts and mitigation subtask creation/duplicate reuse (see section 5 for exact observed behavior)
+- [x] Production deployed and installed (2026-12-21/22): app **v2.1.0** deployed to `production` (latest deploy `2026-12-21T18:33:01.926Z`, major version 2); `forge install list -e production --json` shows Jira + Confluence `Up-to-date` (`majorVersion 2 (Latest)`, `appVersion 2`); production variables set (Jira/Confluence base URLs, `SHIPGUARD_USE_MOCK_GRAPH=true`, encrypted bearer equal to the rotated token, `SHIPGUARD_MCP_ENDPOINT_URL`); production webtrigger created; production MCP smoke passed (unauth `401`, initialize `200`/`2024-11-05`, notify `202`, tools/list `200` 3 tools, `PROJ-101/102/103` = `20/BLOCKED`, `55/REVIEW_REQUIRED`, `100/SAFE_TO_SHIP` with `source: mock`, blocking graph `200`, invalid key `-32602`, token absent from response).
 
 ---
 
 ## 2. Forge Login, Lint, Deploy, Install (Development)
 
-Status 2026-12-22: already completed for app v4.5.0 (latest deploy `2026-12-21T13:35:42.788Z`, major version 4); owner pushed commit `945091f`. Rerun only after further code, manifest, or variable changes.
+Status 2026-12-22: already completed for app v4.5.0 in development (latest deploy `2026-12-21T13:35:42.788Z`, major version 4) and app v2.1.0 in production (latest deploy `2026-12-21T18:33:01.926Z`, major version 2); owner pushed commit `dfc1c3e`. Rerun only after further code, manifest, or variable changes.
 
 ```powershell
 Set-Location "D:\Project\ShipGuard-Pre-Release-PR-Context-Gate"
@@ -61,7 +62,7 @@ List variables (keys/values stay local; do not paste into docs or video):
 forge variables list -e development --json
 ```
 
-Required keys (already present for `development` as of 2026-12-22; verified keys only, no values printed): `SHIPGUARD_JIRA_BASE_URL`, `SHIPGUARD_CONFLUENCE_BASE_URL`, `SHIPGUARD_USE_MOCK_GRAPH=true`, encrypted `SHIPGUARD_MCP_BEARER_TOKEN`, and `SHIPGUARD_MCP_ENDPOINT_URL`. (`production` currently has 0 variables.)
+Required keys (already present for `development` and `production` as of 2026-12-22; verified keys only, no values printed): `SHIPGUARD_JIRA_BASE_URL`, `SHIPGUARD_CONFLUENCE_BASE_URL`, `SHIPGUARD_USE_MOCK_GRAPH=true`, encrypted `SHIPGUARD_MCP_BEARER_TOKEN` (same rotated token in both environments), and `SHIPGUARD_MCP_ENDPOINT_URL`.
 
 ---
 
@@ -86,7 +87,7 @@ forge deploy -e development --non-interactive
 
 ## 4. Token Rotation, Local `mcp.json`, Live MCP Smoke (Completed)
 
-Status 2026-12-22: **completed and verified.** The old 32-character bearer token found in public commit `9731725...` returns HTTP `401`; the current rotated 64-character bearer in local `mcp.json` returns HTTP `200`; the current token appears in `0` of 28 historical commits. The repository remains public and no history rewrite was run, so the revoked token material still exists in historical commits (owner decision whether to scrub/squash). Never print the new token.
+Status 2026-12-22: **completed and verified in development and production.** The old 32-character bearer token found in public commit `9731725...` returns HTTP `401`; the current rotated 64-character bearer in local `mcp.json` returns HTTP `200` on both the development and production endpoints; the current token appears in `0` of 28 historical commits. The repository remains public and no history rewrite was run, so the revoked token material still exists in historical commits (owner decision whether to scrub/squash). Never print the new token.
 
 The scripts below are kept for reference/re-verification only if the token or endpoint rotates again. Do not commit `mcp.json`; update it only through a private channel.
 
@@ -98,7 +99,7 @@ $bytes = New-Object byte[] 32
 $newToken = -join ($bytes | ForEach-Object { $_.ToString("x2") })
 ```
 
-2. Check `forge variables set --help` for how this CLI version accepts encrypted values (for example an interactive prompt or `--encrypt`). Set `SHIPGUARD_MCP_BEARER_TOKEN` in `development` (and `production` if used) to `$newToken` without echoing it into logs. Redeploy after changing the variable.
+2. Check `forge variables set --help` for how this CLI version accepts encrypted values (`--encrypt --read-secret-value` with masked PowerShell input). Set `SHIPGUARD_MCP_BEARER_TOKEN` in `development` and `production` to `$newToken` without echoing it into logs. Redeploy both environments after changing the variable. This is already completed for the current rotated token in both environments.
 3. Update local `mcp.json` (ignored by Git) so `servers.shipguard.headers.Authorization` equals `"Bearer $newToken"`. Do not view, print, or commit the file content. This is already aligned for `development` as of 2026-12-21/22.
 4. Verify the live endpoint. This script reads `mcp.json` into memory only and prints status codes and tool output, never the token:
 
@@ -151,9 +152,18 @@ Expected (observed 2026-12-21/22): unauthenticated `401`; historical token from 
 
 ---
 
-## 6. Live Demo Data (Seeded) and Production Readiness (Pending Decision)
+## 6. Live Demo Data (Seeded) and Production Environment (Completed)
 
-Status 2026-12-22: live seeding already completed on the demo site (`PROJ-99`..`PROJ-108`, `ARCH`/ADR-014 page, components, owner sign-off comments), and `SHIPGUARD_USE_MOCK_GRAPH=true` remains active for the deterministic demo. **Do not rerun the seeder against the now-populated `PROJ` project**; it requires a fresh project for key alignment. The commands below are kept for reference only.
+Status 2026-12-22: live seeding already completed on the demo site (`PROJ-99`..`PROJ-108`, `ARCH`/ADR-014 page, components, owner sign-off comments), and `SHIPGUARD_USE_MOCK_GRAPH=true` remains active for the deterministic demo. **Do not rerun the seeder against the now-populated `PROJ` project**; it requires a fresh project for key alignment. The seeder commands below are kept for reference only.
+
+Production is also configured and installed on the demo site (owner decision: production needed):
+
+- [x] Production variables set: `SHIPGUARD_JIRA_BASE_URL=https://one-atlas-imab.atlassian.net`, `SHIPGUARD_CONFLUENCE_BASE_URL=https://one-atlas-imab.atlassian.net`, `SHIPGUARD_USE_MOCK_GRAPH=true`, encrypted `SHIPGUARD_MCP_BEARER_TOKEN` (same rotated token as development, set via masked input; value never printed), `SHIPGUARD_MCP_ENDPOINT_URL=https://6f96ab0a-d257-4064-af0e-a424630129c9.hello.atlassian-dev.net/x1/ASiHaPLzhR5mqTSlZxPtDfzfyIo`.
+- [x] Deployed `production`: v2.0.0 at `2026-12-21T18:28:50.907Z`, redeployed v2.1.0 with endpoint URL at `2026-12-21T18:33:01.926Z` (major version 2, `Success`).
+- [x] Installed on Jira + Confluence production: `forge install list -e production --json` shows both `Up-to-date` (`majorVersion 2 (Latest)`, `appVersion 2`).
+- [x] Production webtrigger `mcpEndpoint` created: `https://6f96ab0a-d257-4064-af0e-a424630129c9.hello.atlassian-dev.net/x1/ASiHaPLzhR5mqTSlZxPtDfzfyIo`.
+- [x] Production MCP smoke passed: unauth `401`; `initialize 200`/`2024-11-05`; notification `202`; `tools/list 200` 3 annotated tools; `PROJ-101` `20/BLOCKED/mock`, `PROJ-102` `55/REVIEW_REQUIRED/mock`, `PROJ-103` `100/SAFE_TO_SHIP/mock`; blocking graph `200`; invalid `issueKey` `-32602`; token absent from responses.
+- [ ] Share judge access to the demo site / production distribution channel if external judges need to open the app (no public install link generated yet).
 
 The seeder idempotently creates/reuses Confluence `ARCH` + ADR-014, Jira `PROJ` (fresh project; temporary `shipguard-seed-spacer` issues align sequential numbering so fixtures land on exact keys `PROJ-99`..`PROJ-108`, then are cleaned up) + components `checkout-core`/`merchant-ui`/`catalog-service`/`auth-service`, issues `PROJ-99`..`PROJ-108` in the deterministic set, the `PROJ-100` blocks `PROJ-101` and `PROJ-104` blocks `PROJ-101` links, and owner sign-off comments on `PROJ-101`, `PROJ-103`, and `PROJ-108`; it only falls through on HTTP `404` and does not duplicate sign-off comments.
 
@@ -166,22 +176,15 @@ Remove-Item Env:ATLASSIAN_EMAIL
 Remove-Item Env:ATLASSIAN_API_TOKEN
 ```
 
-Production environment (status 2026-12-22: not configured — `0` variables and `0` installations; decide only if you plan to share a production install link):
+Production reference commands (already completed; rerun only after changes or if re-creating the environment). Substitute the existing `SHIPGUARD_MCP_ENDPOINT_URL` rather than creating a new webtrigger unless the URL changed:
 
 ```powershell
+$site = "https://one-atlas-imab.atlassian.net"
 forge variables list -e production --json
-forge variables set -e production SHIPGUARD_JIRA_BASE_URL $site
-forge variables set -e production SHIPGUARD_CONFLUENCE_BASE_URL $site
-forge variables set -e production SHIPGUARD_USE_MOCK_GRAPH true
-forge variables set --help
-# Set SHIPGUARD_MCP_BEARER_TOKEN in production as an encrypted variable via the command shown by --help (do not echo it)
-forge deploy -e production --non-interactive
-forge webtrigger create -e production -f mcpEndpoint -s $site -p Jira --non-interactive
-forge webtrigger list -e production -s $site -p Jira
-forge variables set -e production SHIPGUARD_MCP_ENDPOINT_URL "<PASTE_PRODUCTION_WEBTRIGGER_URL>"
 forge deploy -e production --non-interactive
 forge install -e production -s $site -p Jira --non-interactive --confirm-scopes
 forge install -e production -s $site -p Confluence --non-interactive --confirm-scopes
+forge webtrigger list -e production -s $site -p Jira
 forge install list -e production --json
 ```
 
@@ -191,7 +194,7 @@ If production is already installed, use `forge install --upgrade -e production .
 
 ## 7. Git Hygiene, Staging, Commit, and Push
 
-Working tree notes: the owner already committed and pushed `945091f`; documentation updates made 2026-12-22 (including the revised guide) are uncommitted pending the owner's review/commit. `mcp.json`, `.env*`, `node_modules/`, `dist/`, keys, and logs are ignored and untracked. Token rotation is verified (old token `401`, current token `200`, current token absent from history). No history rewrite has been run and the revoked historical token plus author-email metadata remain in the public Git history; decide whether to scrub. The agent must not commit or push; the owner completes the commit/push steps manually.
+Working tree notes: the owner committed and pushed `dfc1c3e` (live verification/rotation/panel/Rovo docs); documentation updates for the completed production deployment (2026-12-22) are uncommitted pending the owner's review/commit. `mcp.json`, `.env*`, `node_modules/`, `dist/`, keys, and logs are ignored and untracked. Token rotation is verified (old token `401`, current token `200` in development and production, current token absent from history). No history rewrite has been run and the revoked historical token plus author-email metadata remain in the public Git history; decide whether to scrub. The agent must not commit or push; the owner completes the commit/push steps manually.
 
 Review, then stage clean files only:
 

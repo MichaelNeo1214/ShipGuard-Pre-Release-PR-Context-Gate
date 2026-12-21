@@ -21,10 +21,11 @@ The app runs on Forge serverless functions (`nodejs22.x`). Scoring and policy en
 | Runtime | Forge `nodejs22.x` |
 | App ID | `ari:cloud:ecosystem::app/6f96ab0a-d257-4064-af0e-a424630129c9` |
 | Site | `https://one-atlas-imab.atlassian.net` |
-| Deployed app version | `v4.5.0` in `development` (major version 4, latest deploy `2026-12-21T13:35:42.788Z`) |
+| Deployed app version | `development`: `v4.5.0` (major version 4, latest deploy `2026-12-21T13:35:42.788Z`); `production`: `v2.1.0` (major version 2, latest deploy `2026-12-21T18:33:01.926Z`) |
+| Production installations | Jira + Confluence on `https://one-atlas-imab.atlassian.net` (`Up-to-date`, `majorVersion 2 (Latest)`, `appVersion 2`) |
 | Submission deadline | December 22, 2026 @ 12:00 PM PT |
 | Winners announced | February 15, 2027 |
-| Default demo mode | `SHIPGUARD_USE_MOCK_GRAPH=true` in `development` |
+| Default demo mode | `SHIPGUARD_USE_MOCK_GRAPH=true` in `development` and `production` |
 | Demo issue | `PROJ-101` (mock score `20 / 100`, tier `BLOCKED`) |
 
 **Repository hygiene:** `mcp.json`, `.env*`, key/secret files, `node_modules/`, and `dist/` are ignored, and `mcp.json` is untracked from the Git index. Only source, config, docs, lockfile, and scripts belong in version control. See `SECURITY.md`, `PRIVACY.md`, and `AUDIT_SECURITY_PRIVACY_REPORT.md` for the security, privacy, and audit posture.
@@ -195,7 +196,7 @@ Data flow for an analysis:
 | Forge Resolver | `@forge/resolver` | `^1.6.1` |
 | Node types | `@types/node` | `^20.11.0` |
 | Dependency override | `prosemirror-view` | `1.44.4` via `package.json#overrides` |
-| Lint/CLI | Forge CLI | `forge lint`, `forge deploy`, `forge install`, `forge variables` (logged in; app v4.5.0 deployed to `development` 2026-12-21) |
+| Lint/CLI | Forge CLI | `forge lint`, `forge deploy`, `forge install`, `forge variables` (logged in; `development` v4.5.0 and `production` v2.1.0 deployed/installed) |
 | Seeder | Node ES module | `scripts/seed-demo.mjs` |
 
 ### Repository tree
@@ -465,7 +466,7 @@ Store the resulting URL only in your local `mcp.json` (ignored by Git) or as the
 - Never commit real tokens, API tokens, emails, or local secret files.
 - Do not paste secrets into documentation, screenshots, or demo videos.
 - Rotate the bearer token through Forge variables if it is ever exposed, then deploy and refresh local `mcp.json`.
-- Keep `SHIPGUARD_USE_MOCK_GRAPH=true` for the deterministic demo unless live data has been seeded and verified.
+- Keep `SHIPGUARD_USE_MOCK_GRAPH=true` for the deterministic demo unless live data has been seeded and verified. `production` currently uses the same rotated bearer token as `development`; if the token is rotated again, update the encrypted variable in both environments and redeploy both.
 
 ---
 
@@ -545,6 +546,7 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 | Offline edge-case suite (`SHIPGUARD_USE_MOCK_GRAPH=true SHIPGUARD_MCP_BEARER_TOKEN=<test-only-token> node scripts/verify-edge-cases.mjs`) | exit `0`; `Edge-case checks passed: 23` covering MCP auth/protocol errors, notification `202`, annotated strict schemas, enriched check output (`gateChecks`/`warnings`/`prSummaryMarkdown`), prototype pollution, oversized UTF-8 body, resolver context mismatch, token placeholder redaction, 21-entity all-tier fixtures, `UNAVAILABLE` fail-safe downgrade, PR-summary sanitization, score clamping at 0, duplicate mitigation guard (`alreadyExists` without a second Jira write), validators, and text/object sanitization |
 | Offline manifest validation with `@forge/manifest` `validate(false, 'manifest.yml')` | `success: true`, `errors: []`; `bom=false`, `nonAscii=0` |
 | `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | 2026-12-21/22: `forge lint` exit `0` (`No issues found.`); app **v4.5.0** deployed to `development` (major version 4, `Success`; latest deploy `2026-12-21T13:35:42.788Z`); Jira + Confluence `Up-to-date` (`majorVersion 4 (Latest)`, `appVersion 4`); `mcpEndpoint` exists and `SHIPGUARD_MCP_ENDPOINT_URL` is set; unauthenticated MCP returns `401`; authenticated smoke with the current 64-character local bearer passed `initialize 200` (`2024-11-05`), notification `202`, `tools/list 200` (3 annotated tools), `PROJ-101` `20/BLOCKED/mock`, `PROJ-102` `55/REVIEW_REQUIRED/mock`, `PROJ-103` `100/SAFE_TO_SHIP/mock`, blocking graph (`PROJ-100` upstream, stale ADR `123456789` drift 47 days), invalid `issueKey` `-32602`, and no token/stack leaks. |
+| `production` deploy, install, webtrigger, live MCP HTTP smoke | 2026-12-21/22: app **v2.1.0** deployed (`2.0.0` at `2026-12-21T18:28:50.907Z`, redeploy with endpoint URL at `2026-12-21T18:33:01.926Z`; major version 2, `Success`); `forge install list -e production --json` shows Jira + Confluence `Up-to-date` (`majorVersion 2 (Latest)`, `appVersion 2`); production variables set (Jira/Confluence base URLs, `SHIPGUARD_USE_MOCK_GRAPH=true`, encrypted bearer aligned with the rotated token, `SHIPGUARD_MCP_ENDPOINT_URL`); production `mcpEndpoint` webtrigger `https://6f96ab0a-d257-4064-af0e-a424630129c9.hello.atlassian-dev.net/x1/ASiHaPLzhR5mqTSlZxPtDfzfyIo` exists; smoke passed: unauthenticated `401`, `initialize 200` (`2024-11-05`), notification `202`, `tools/list 200` (3 annotated tools), `PROJ-101` `20/BLOCKED/mock`, `PROJ-102` `55/REVIEW_REQUIRED/mock`, `PROJ-103` `100/SAFE_TO_SHIP/mock`, blocking graph `200`, invalid `issueKey` `-32602`, token absent from responses. |
 | Token rotation and Git history | Rotated bearer verified: historical 32-character token from public commit `9731725` returns HTTP `401`; current 64-character local bearer returns HTTP `200`; current token appears in `0` of 28 historical commits. Repository is public; no history rewrite was performed, so the revoked token string and historical author-email metadata remain in history (owner decision). |
 | Live seeding (mock mode kept) | Demo data created on the site: project `PROJ` with `PROJ-99`..`PROJ-108` (including `PROJ-101`..`PROJ-103`), Confluence `ARCH` space + ADR-014 page, component owners, and idempotent owner sign-off comments; `SHIPGUARD_USE_MOCK_GRAPH=true` remains active so the fixture score stays deterministic. |
 | Jira issue panel live check | Verified live in Jira: `PROJ-101` `20/100 BLOCKED MOCK DEMO` (FAIL/FAIL/FAIL/PASS, 21 connected entities), `PROJ-102` `55/100 REVIEW_REQUIRED` (PASS/PASS/FAIL/FAIL), `PROJ-103` `100/100 SAFE_TO_SHIP` (all PASS, Aisha Rahman signed off). Panel actions on `PROJ-101`: **Show IDE MCP Config** returns the real webtrigger URL with only the placeholder bearer token; **Create Mitigation Subtask** created `PROJ-109` then reused `PROJ-109` on repeat click; **Post Audit Report to Jira** posted ADF comment `84903` (includes `20 / 100`, `BLOCKED`, `MOCK DEMO`, gate checks, warnings, risk signals); **Re-Evaluate Gate** refreshed the timestamp with the same score. |
