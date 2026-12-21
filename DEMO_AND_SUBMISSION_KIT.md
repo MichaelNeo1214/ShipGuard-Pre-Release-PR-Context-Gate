@@ -271,27 +271,27 @@ Expected key outputs:
 
 ### Code and deployment
 
-- [ ] `node --check scripts/seed-demo.mjs` exits `0`.
-- [ ] `node --check scripts/verify-mock-workspace.mjs` exits `0`.
-- [ ] `node --check scripts/verify-edge-cases.mjs` exits `0`.
-- [ ] `npx tsc --noEmit` exits `0`.
-- [ ] `npm run build` exits `0`.
-- [ ] `npm audit --audit-level=low` exits `0` (zero vulnerabilities at all severities; see `README.md` section 12).
-- [ ] Offline mock workspace verification exits `0` (`21 entities; PROJ-101 20/BLOCKED; PROJ-102 55/REVIEW_REQUIRED; PROJ-103 100/SAFE_TO_SHIP`).
-- [ ] Offline edge-case suite exits `0` (`Edge-case checks passed: 23`).
-- [ ] `@forge/manifest` `validate(false, 'manifest.yml')` returns `success: true`, `errors: []`.
-- [ ] `forge lint` exits `0`.
+- [x] `node --check scripts/seed-demo.mjs` exits `0`.
+- [x] `node --check scripts/verify-mock-workspace.mjs` exits `0`.
+- [x] `node --check scripts/verify-edge-cases.mjs` exits `0`.
+- [x] `npx tsc --noEmit` exits `0`.
+- [x] `npm run build` exits `0`.
+- [x] `npm audit --audit-level=low` exits `0` (zero vulnerabilities at all severities; see `README.md` section 12).
+- [x] Offline mock workspace verification exits `0` (`21 entities; PROJ-101 20/BLOCKED; PROJ-102 55/REVIEW_REQUIRED; PROJ-103 100/SAFE_TO_SHIP`).
+- [x] Offline edge-case suite exits `0` (`Edge-case checks passed: 23`).
+- [x] `@forge/manifest` `validate(false, 'manifest.yml')` returns `success: true`, `errors: []`.
+- [x] `forge lint` exits `0`.
 - [ ] Read `AUDIT_SECURITY_PRIVACY_REPORT.md`, `SECURITY.md`, and `PRIVACY.md`; LICENSE (MIT) and contacts are already in place.
 - [ ] Rotate `SHIPGUARD_MCP_BEARER_TOKEN` and scrub Git history (or keep the repository private) before publishing, because earlier commits in this repository's history contain bearer token material in `mcp.json`, `mcp.example.json`, and `manifest.yml` (redacted lengths only in `AUDIT_SECURITY_PRIVACY_REPORT.md`). Do not print the token while doing this.
-- [ ] Final `forge deploy -e development --non-interactive` exits `0` on the current hardened code.
-- [ ] `forge install --upgrade` completed for both Jira and Confluence.
-- [ ] `forge install list -e development --json` shows both products up to date.
-- [ ] `forge variables list -e development --json` contains required keys only; no values printed.
-- [ ] `mcpEndpoint` webtrigger exists and returns `401` without auth.
+- [x] Final `forge deploy -e development --non-interactive` exits `0` on the current hardened code (v4.1.0 deployed 2026-12-21, major version 4, `MAJOR_VERSION_RULE` approved).
+- [x] `forge install --upgrade` completed for both Jira and Confluence.
+- [x] `forge install list -e development --json` shows both products up to date (`majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`).
+- [ ] `forge variables list -e development --json` contains required keys only; no values printed (`SHIPGUARD_MCP_ENDPOINT_URL` is set).
+- [x] `mcpEndpoint` webtrigger exists and returns `401` without auth.
 
-### Forge CLI login and live MCP secret step (blocking manual step observed in this workspace)
+### Forge CLI login, deployment, and live MCP secret step
 
-- [ ] The local Forge CLI has no stored login and `FORGE_EMAIL` / `FORGE_API_TOKEN` are unset (`forge whoami` returned `[NOT_LOGGED_IN]`). Run `forge login` in an interactive terminal, then rerun `forge lint`, `forge deploy -e development`, `forge install --upgrade` (Jira + Confluence), and `forge webtrigger list`. Earlier pass deployed v3.0.0; the latest hardening must be redeployed after login.
+- [x] Forge CLI logged in as `DeVertoX`; `forge lint` exit `0`; `forge deploy -e development --non-interactive --approve MAJOR_VERSION_RULE` deployed v4.1.0; `forge install --upgrade` completed for Jira + Confluence; `forge webtrigger list` succeeded and `SHIPGUARD_MCP_ENDPOINT_URL` was set and redeployed.
 - [ ] Local `mcp.json` is untracked and its token is not read by any script in this repository. The local token (32 chars) differs from the encrypted Forge `development` variable (64 chars); compare through a private channel (do not print or commit it) and update the local file if they differ.
 - [ ] Re-run the live MCP smoke test and confirm unauthenticated returns `401`, `initialize` and `tools/list` return HTTP `200`, `notifications/initialized` returns `202`, and `shipguard_check_pr_context` returns `20 / BLOCKED` with `gateChecks`, `warnings`, and `prSummaryMarkdown` in mock mode.
 - [ ] Do not rotate or unset the Forge variable unless intentionally rotating for security; if rotated, update local `mcp.json` and redeploy.

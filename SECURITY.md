@@ -36,6 +36,6 @@ Report suspected vulnerabilities privately to `Fluxxanoire@proton.me`. Include t
 ## Manual and Organizational Actions
 
 - Rotate any token found in Git history, update local `mcp.json` privately, and scrub/squash history before public release; revisit repository visibility.
-- Log in to Forge and rerun `forge lint`, deploy the latest hardening to `development`, rerun both Jira and Confluence install upgrades, and complete live panel/Rovo/MCP smoke tests (including unauthenticated `401`, owner sign-off comment detection, and duplicate-guard behavior).
+- Log in to Forge and rerun `forge lint`, deploy the latest hardening to `development`, rerun both Jira and Confluence install upgrades, and complete live panel/Rovo/MCP smoke tests. Status 2026-12-21: `forge lint` exit `0`, app v4.1.0 deployed with `MAJOR_VERSION_RULE` approved, Jira + Confluence `Up-to-date` at major version 4, `mcpEndpoint` listed, `SHIPGUARD_MCP_ENDPOINT_URL` set, and unauthenticated MCP returned `401`; still complete authenticated live MCP smoke, owner sign-off comment detection, and duplicate-guard checks in the live browser/Rovo surfaces.
 - Review `iframe-resizer@4.4.5`'s `postinstall` script if your collaboration policy requires install scripts to be disabled.
 - This repository makes no claim of formal certification, penetration testing, or Marketplace approval.

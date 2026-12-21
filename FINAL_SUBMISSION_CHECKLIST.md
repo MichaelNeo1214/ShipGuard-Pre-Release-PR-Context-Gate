@@ -8,7 +8,7 @@ This tracker covers only the manual, interactive, and live steps that cannot run
 
 ---
 
-## 1. Preconditions Already Verified Offline (2026-12-21)
+## 1. Preconditions Already Verified (2026-12-21)
 
 - [x] `npx tsc --noEmit` exit `0`
 - [x] `npm run build` exit `0`
@@ -22,11 +22,16 @@ This tracker covers only the manual, interactive, and live steps that cannot run
 - [x] Tracked-tree secret scan: `0` secret hits; `git ls-files` has no `mcp.json`, `node_modules`, `dist`, `.env`, or `.forge`
 - [x] `LICENSE` (MIT) exists and `package.json` has `"license": "MIT"`; security/privacy contacts are set in `SECURITY.md` and `PRIVACY.md`
 - [x] Secret hygiene: local `mcp.json` is untracked and was not read/printed; historical token material remains in Git history (see section 4 and section 7)
-- [ ] Forge CLI login and current-code deploy/smoke (blocked in the latest pass: `forge whoami` returned `[NOT_LOGGED_IN]`; `FORGE_EMAIL` / `FORGE_API_TOKEN` unset). An earlier pass deployed app version `3.0.0` to `development` with `search:confluence` approved and Jira + Confluence `Up-to-date (appVersion 3)`.
+- [x] Forge CLI logged in as `DeVertoX`; `forge lint` exit `0`; latest hardened app **v4.1.0** deployed to `development` on 2026-12-21 (major version 4, `Success`, `MAJOR_VERSION_RULE` approved)
+- [x] Jira and Confluence installations upgraded after deploy; `forge install list -e development --json` shows both `majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`
+- [x] `mcpEndpoint` webtrigger exists; `SHIPGUARD_MCP_ENDPOINT_URL` set to its URL and redeployed; unauthenticated MCP POST returns HTTP `401`
+- [ ] Local `mcp.json` token aligned with encrypted Forge `SHIPGUARD_MCP_BEARER_TOKEN` (currently 32 vs 64 chars) and authenticated live MCP smoke completed
 
 ---
 
 ## 2. Forge Login, Lint, Deploy, Install (Development)
+
+Status 2026-12-21: already completed for HEAD `0a670c0` (app v4.1.0). Rerun only after further code or variable changes, for example after rotating the MCP bearer token.
 
 ```powershell
 Set-Location "D:\Project\ShipGuard-Pre-Release-PR-Context-Gate"
@@ -59,7 +64,7 @@ Required keys: `SHIPGUARD_JIRA_BASE_URL`, `SHIPGUARD_CONFLUENCE_BASE_URL`, `SHIP
 
 ## 3. Webtrigger and Endpoint Sync
 
-Run `--help` first if your Forge CLI version differs:
+Current status: `mcpEndpoint` exists and `SHIPGUARD_MCP_ENDPOINT_URL` is already set. Use these commands only if the webtrigger changes or is recreated. Run `--help` first if your Forge CLI version differs:
 
 ```powershell
 forge webtrigger create -e development -f mcpEndpoint -s $site -p Jira --non-interactive

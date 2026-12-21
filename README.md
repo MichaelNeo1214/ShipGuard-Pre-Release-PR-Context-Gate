@@ -194,7 +194,7 @@ Data flow for an analysis:
 | Forge Resolver | `@forge/resolver` | `^1.6.1` |
 | Node types | `@types/node` | `^20.11.0` |
 | Dependency override | `prosemirror-view` | `1.44.4` via `package.json#overrides` |
-| Lint/CLI | Forge CLI | `forge lint`, `forge deploy`, `forge install`, `forge variables` (requires `forge login`; latest pass returned `[NOT_LOGGED_IN]`) |
+| Lint/CLI | Forge CLI | `forge lint`, `forge deploy`, `forge install`, `forge variables` (logged in; app v4.1.0 deployed 2026-12-21) |
 | Seeder | Node ES module | `scripts/seed-demo.mjs` |
 
 ### Repository tree
@@ -536,7 +536,7 @@ When `SHIPGUARD_USE_MOCK_GRAPH=false`:
 | Offline mock workspace verification (`SHIPGUARD_USE_MOCK_GRAPH=true node scripts/verify-mock-workspace.mjs`) | exit `0`; `Mock workspace OK: 21 entities; PROJ-101 20/BLOCKED; PROJ-102 55/REVIEW_REQUIRED; PROJ-103 100/SAFE_TO_SHIP` |
 | Offline edge-case suite (`SHIPGUARD_USE_MOCK_GRAPH=true SHIPGUARD_MCP_BEARER_TOKEN=<test-only-token> node scripts/verify-edge-cases.mjs`) | exit `0`; `Edge-case checks passed: 23` covering MCP auth/protocol errors, notification `202`, annotated strict schemas, enriched check output (`gateChecks`/`warnings`/`prSummaryMarkdown`), prototype pollution, oversized UTF-8 body, resolver context mismatch, token placeholder redaction, 21-entity all-tier fixtures, `UNAVAILABLE` fail-safe downgrade, PR-summary sanitization, score clamping at 0, duplicate mitigation guard (`alreadyExists` without a second Jira write), validators, and text/object sanitization |
 | Offline manifest validation with `@forge/manifest` `validate(false, 'manifest.yml')` | `success: true`, `errors: []`; `bom=false`, `nonAscii=0` |
-| `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | Current workspace: not run in the latest pass because `forge whoami` returns `[NOT_LOGGED_IN]` and `FORGE_EMAIL` / `FORGE_API_TOKEN` are unset. Earlier pass: app version `3.0.0` was deployed to `development`, `search:confluence` was approved, `forge install list` showed Jira and Confluence `Up-to-date (appVersion 3)`, and the unauthenticated MCP endpoint returned `401`. The latest hardening still needs `forge login`, `forge lint`, redeploy, install upgrades, and authenticated live smoke. |
+| `forge lint`, `forge deploy`, `forge install`, `forge webtrigger`, live MCP HTTP smoke | 2026-12-21: `forge lint` exit `0` (`No issues found.`); app v4.1.0 deployed to `development` (major version 4, `Success`; `MAJOR_VERSION_RULE` approved); Jira + Confluence upgrades completed and `forge install list` shows both `majorVersion 4 (Latest)`, `appVersion 4`, `Up-to-date`; `mcpEndpoint` webtrigger exists and `SHIPGUARD_MCP_ENDPOINT_URL` is set; unauthenticated MCP endpoint returns HTTP `401`. Authenticated live MCP smoke remains manual because local `mcp.json` token length differs from the encrypted Forge variable (and scripts never read `mcp.json`). |
 | `ATLASSIAN_EMAIL` / `ATLASSIAN_API_TOKEN` | Not set in this environment. `SHIPGUARD_USE_MOCK_GRAPH=true` stays active for the scripted demo. |
 
 ---
